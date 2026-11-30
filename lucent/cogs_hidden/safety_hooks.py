@@ -286,7 +286,7 @@ class AutoModConfig(Cog):
         lambda: defaultdict(list)
     )
     _join_buckets: dict[int, list[float]] = defaultdict(list)
-    _raid_locked: dict[int, bool] = {}
+    _raid_locked: dict[int, float] = {}
 
     def __init__(self, bot: Lucent):
         self.bot = bot
@@ -341,9 +341,9 @@ class AutoModConfig(Cog):
     async def _module_allowed(self, guild_id: int, module: str) -> bool:
         """Ignore stale configuration for modules above the guild's plan."""
 
-        return await self.protection.tier_for(guild_id) >= self.protection.required_tier(
-            module
-        )
+        return await self.protection.tier_for(
+            guild_id
+        ) >= self.protection.required_tier(module)
 
     @staticmethod
     def _mod_cfg(cfg: dict[str, Any], module: str) -> dict[str, Any]:
@@ -648,7 +648,10 @@ class AutoModConfig(Cog):
 
     async def _banned_words(self, msg: discord.Message, cfg: dict[str, Any]) -> bool:
         content = msg.content.lower()
-        for word in BANNED_WORDS:
+        custom_words = _setting("banned_words", cfg, "words") or []
+        for word in (*BANNED_WORDS, *custom_words):
+            if not isinstance(word, str) or not word.strip():
+                continue
             if word in content:
                 await self._delete(msg)
                 await self._send(
@@ -810,7 +813,10 @@ class AutoModConfig(Cog):
         settings = cfg.get("username_filter") or {}
         name = (member.display_name or member.name).lower()
 
-        for word in BANNED_WORDS:
+        words = (*BANNED_WORDS, *(settings.get("words") or []))
+        for word in words:
+            if not isinstance(word, str) or not word.strip():
+                continue
             if word in name:
                 reason = "AutoMod: Banned word in username"
                 try:
@@ -899,6 +905,12 @@ class AutoModConfig(Cog):
                 role = member.guild.get_role(role_id) if role_id else None
                 if role is not None:
                     await member.add_roles(role, reason=reason)
+                else:
+                    await member.timeout(
+                        discord.utils.utcnow() + datetime.timedelta(hours=24),
+                        reason=f"{reason}: no restricted role is configured",
+                    )
+                    action_type = "timeout"
         except discord.HTTPException:
             return
 
@@ -951,8 +963,10 @@ class AutoModConfig(Cog):
         guild_id = member.guild.id
         if not await self._module_allowed(guild_id, "join_rate"):
             return
-        if self._raid_locked.get(guild_id):
+        locked_until = self._raid_locked.get(guild_id, 0.0)
+        if locked_until > time.monotonic():
             return
+        self._raid_locked.pop(guild_id, None)
 
         settings = self._mod_cfg(cfg, "join_rate")
         threshold = int(_setting("join_rate", settings, "threshold"))
@@ -966,19 +980,21 @@ class AutoModConfig(Cog):
         if len(bucket) < threshold:
             return
 
-        self._raid_locked[guild_id] = True
         bucket.clear()
         guild = member.guild
         original_level: discord.VerificationLevel | None = None
         try:
             original_level = guild.verification_level
+            if original_level is discord.VerificationLevel.highest:
+                return
             await guild.edit(
-                verification_level=discord.VerificationLevel.high,
+                verification_level=discord.VerificationLevel.highest,
                 reason="AutoMod: Raid detected",
             )
         except discord.HTTPException:
-            self._raid_locked[guild_id] = False
             return
+
+        self._raid_locked[guild_id] = time.monotonic() + lockdown_minutes * 60
 
         restore_at = discord.utils.utcnow() + datetime.timedelta(
             minutes=lockdown_minutes
@@ -996,7 +1012,7 @@ class AutoModConfig(Cog):
                 title="🚨  Raid Detected — Lockdown Active",
                 description=(
                     f"**{threshold}+ members** joined within `{window}s`.\n\n"
-                    f"Verification level raised to **High**.\n"
+                    f"Verification level raised to **Highest**.\n"
                     f"Lockdown lifts in `{lockdown_minutes}` minute(s)."
                 ),
                 color=0xED4245,

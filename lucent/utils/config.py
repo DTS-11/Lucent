@@ -11,6 +11,14 @@ from dotenv import load_dotenv
 
 load_dotenv()
 
+
+def _positive_env_int(name: str, default: int) -> int:
+    try:
+        return max(1, int(os.getenv(name, str(default))))
+    except ValueError:
+        return default
+
+
 # TOKENS
 TOKEN = os.getenv("TOKEN")  # production bot token
 TEST_BOT = os.getenv("TEST_BOT")  # test bot token; takes precedence when set
@@ -19,6 +27,10 @@ TEST_BOT = os.getenv("TEST_BOT")  # test bot token; takes precedence when set
 # Otherwise the production token/database pair is used.
 ACTIVE_TOKEN = TEST_BOT or TOKEN
 PG_URL = os.getenv("TEST_PG_URL") if TEST_BOT else os.getenv("PG_URL")
+
+WORKFLOW_HISTORY_RETENTION_DAYS = _positive_env_int(
+    "WORKFLOW_HISTORY_RETENTION_DAYS", 90
+)
 
 # CHANNELS
 LOGS_CHANNEL = 980151632199299092

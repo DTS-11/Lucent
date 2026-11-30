@@ -40,8 +40,8 @@ PLUS_MODULES = (
 PRO_MODULES = ("join_rate",)
 ALL_MODULES = FREE_MODULES + PLUS_MODULES + PRO_MODULES
 
-# Metadata-based modules work without the Message Content privileged intent.
-# CONTENT_MODULES below are future capabilities while the intent is unavailable.
+# Metadata modules use Discord event metadata. Content modules scan message
+# content; the bot requests Message Content Intent in its gateway configuration.
 METADATA_MODULES = frozenset(
     {"message_spam", "mass_mentions", "username_filter", "default_avatar", "join_rate"}
 )
@@ -68,23 +68,23 @@ MODULE_TIERS: dict[str, Tier] = {
 }
 
 MODULE_DESCRIPTIONS = {
-    "banned_words": "Future: blacklisted-word scan (needs Message Content)",
-    "all_caps": "Future: caps-ratio scan (needs Message Content)",
+    "banned_words": "Scan messages for configured banned words",
+    "all_caps": "Detect excessive capital letters",
     "message_spam": "Purge rapid repeated messages from one user",
-    "invites": "Future: invite-link scan (needs Message Content)",
+    "invites": "Detect Discord invite links",
     "mass_mentions": "Delete messages with excessive @mentions",
-    "emoji_spam": "Future: emoji-count scan (needs Message Content)",
-    "zalgo_text": "Future: zalgo-text scan (needs Message Content)",
-    "newline_spam": "Future: line-break scan (needs Message Content)  [Plus]",
-    "repeated_chars": "Future: repeated-character scan (needs Message Content)  [Plus]",
-    "scam_links": "Future: phishing-domain scan (needs Message Content)  [Plus]",
+    "emoji_spam": "Detect excessive emoji in message content",
+    "zalgo_text": "Detect Zalgo and combining-mark spam",
+    "newline_spam": "Detect excessive line breaks  [Plus]",
+    "repeated_chars": "Detect repeated-character spam  [Plus]",
+    "scam_links": "Detect known scam and phishing links  [Plus]",
     "username_filter": "Kick members with banned names or staff impersonation  [Plus]",
     "default_avatar": "Act on members who join with no avatar  [Plus]",
     "join_rate": "Detect mass joins and trigger auto-lockdown  [Pro]",
 }
 
 DEFAULT_MODULE_SETTINGS: dict[str, dict[str, Any]] = {
-    "banned_words": {},
+    "banned_words": {"words": []},
     "all_caps": {"threshold": 70, "min_length": 8},
     "message_spam": {"threshold": 5, "window_seconds": 6},
     "invites": {"whitelist": []},
@@ -204,6 +204,44 @@ def _normalize(section: str, config: dict[str, Any]) -> dict[str, Any]:
             if not isinstance(value, dict):
                 value = {"enabled": bool(value)}
             result[module] = {**module_defaults(module), **value}
+        bounds = {
+            ("all_caps", "threshold"): (50, 100),
+            ("all_caps", "min_length"): (1, 500),
+            ("message_spam", "threshold"): (2, 100),
+            ("message_spam", "window_seconds"): (1, 300),
+            ("mass_mentions", "threshold"): (2, 100),
+            ("emoji_spam", "threshold"): (2, 100),
+            ("newline_spam", "threshold"): (2, 100),
+            ("repeated_chars", "threshold"): (2, 200),
+            ("join_rate", "threshold"): (3, 10000),
+            ("join_rate", "window_seconds"): (1, 600),
+            ("join_rate", "lockdown_minutes"): (1, 1440),
+        }
+        for (module, key), (low, high) in bounds.items():
+            try:
+                raw = int(
+                    result[module].get(key, module_defaults(module).get(key, low))
+                )
+            except (TypeError, ValueError):
+                raw = int(module_defaults(module).get(key, low))
+            result[module][key] = min(high, max(low, raw))
+        try:
+            similarity = float(result["username_filter"].get("similarity", 0.85))
+        except (TypeError, ValueError):
+            similarity = 0.85
+        result["username_filter"]["similarity"] = min(1.0, max(0.5, similarity))
+        if result["default_avatar"].get("action") not in {"restrict", "kick", "ban"}:
+            result["default_avatar"]["action"] = "restrict"
+        custom_words = result["banned_words"].get("words", [])
+        result["banned_words"]["words"] = (
+            [
+                str(word).strip()[:100]
+                for word in custom_words
+                if isinstance(word, str) and word.strip()
+            ][:100]
+            if isinstance(custom_words, list)
+            else []
+        )
         thresholds = result.get("thresholds")
         result["thresholds"] = (
             [dict(entry) for entry in thresholds if isinstance(entry, dict)]

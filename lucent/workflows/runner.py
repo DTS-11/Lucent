@@ -16,7 +16,9 @@ from discord.ext import tasks
 
 from core.bot import Lucent
 from core.cog import Cog
+from utils.config import WORKFLOW_HISTORY_RETENTION_DAYS
 from workflows.engine import WorkflowEngine, active_context
+from workflows.repository import WorkflowRepository
 from workflows.triggers import TRIGGERS, WorkflowContext
 
 logger = logging.getLogger("bot")
@@ -28,11 +30,14 @@ class WorkflowRunner(Cog):
     def __init__(self, bot: Lucent):
         self.bot = bot
         self.engine = WorkflowEngine(bot)
+        self.repo = WorkflowRepository(bot.db)
         self._schedules_ready = False
         self._scheduled_workflows.start()
+        self._workflow_history_cleanup.start()
 
     async def cog_unload(self) -> None:
         self._scheduled_workflows.cancel()
+        self._workflow_history_cleanup.cancel()
 
     def clear_cache(self, guild_id: int | None = None) -> None:
         """Invalidate cached workflows (called by management commands)."""
@@ -64,6 +69,38 @@ class WorkflowRunner(Cog):
         if message.guild is None:
             return
         await self._dispatch(TRIGGERS.from_message(message, "message_delete"))
+
+    @Cog.listener()
+    async def on_raw_message_delete(
+        self, payload: discord.RawMessageDeleteEvent
+    ) -> None:
+        if payload.guild_id is None:
+            return
+        guild = self.bot.get_guild(payload.guild_id)
+        channel = guild.get_channel(payload.channel_id) if guild else None
+        if guild is None or not isinstance(
+            channel, (discord.TextChannel, discord.Thread)
+        ):
+            return
+        message = payload.cached_message
+        if message is not None:
+            ctx = TRIGGERS.from_message(message, "message_delete")
+        else:
+            ctx = WorkflowContext(
+                guild=guild,
+                trigger_type="message_delete",
+                channel=channel,
+                extra={"message_id": str(payload.message_id)},
+            )
+        await self._dispatch(ctx)
+
+    @Cog.listener()
+    async def on_message_edit(
+        self, before: discord.Message, after: discord.Message
+    ) -> None:
+        if after.guild is None or before.content == after.content:
+            return
+        await self._dispatch(TRIGGERS.from_message(after, "message_edit"))
 
     @Cog.listener()
     async def on_member_join(self, member: discord.Member) -> None:
@@ -209,6 +246,23 @@ class WorkflowRunner(Cog):
 
     @_scheduled_workflows.before_loop
     async def _before_scheduled(self) -> None:
+        await self.bot.wait_until_ready()
+
+    @tasks.loop(hours=24)
+    async def _workflow_history_cleanup(self) -> None:
+        try:
+            removed = await self.repo.cleanup_history(WORKFLOW_HISTORY_RETENTION_DAYS)
+            if removed:
+                logger.info(
+                    "Pruned %s workflow execution records older than %s days",
+                    removed,
+                    WORKFLOW_HISTORY_RETENTION_DAYS,
+                )
+        except Exception:
+            logger.exception("Workflow history retention cleanup failed")
+
+    @_workflow_history_cleanup.before_loop
+    async def _before_history_cleanup(self) -> None:
         await self.bot.wait_until_ready()
 
 

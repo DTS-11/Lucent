@@ -1342,7 +1342,7 @@ class AutoModeration(Cog, emoji=1268880500248936491):
         `@Lucent automod settings default_avatar action kick`
 
         Content-reading modules such as `all_caps`, `emoji_spam` and `invites`
-        are future features while Message Content is unavailable.
+        are active when Message Content Intent is enabled.
         """
 
         if not ctx.guild:
@@ -1355,16 +1355,6 @@ class AutoModeration(Cog, emoji=1268880500248936491):
                     description=f"{self.bot.no} `{module}` is not a valid module."
                 )
             )
-        if module in CONTENT_MODULES and not self.bot.can_read_message_content:
-            return await ctx.send(
-                embed=orange_embed(
-                    description=(
-                        f"⚠️ `{module.replace('_', ' ').title()}` reads message content "
-                        "and is a future feature: the Message Content intent is unavailable."
-                    )
-                )
-            )
-
         # A module's own tier can be higher than the command's Plus gate
         # (join_rate is Pro), and PRO_SETTINGS adds setting-specific gates.
         required = self.protection.required_tier(module, setting)
@@ -1388,7 +1378,14 @@ class AutoModeration(Cog, emoji=1268880500248936491):
         if not isinstance(entry, dict):
             entry = {"enabled": bool(entry)}
 
-        if setting == "whitelist":
+        if module == "banned_words" and setting == "words":
+            words = [part.strip()[:100] for part in value.split(",") if part.strip()]
+            if not words or len(words) > 100:
+                return await ctx.send(
+                    embed=red_embed(description="Provide 1–100 comma-separated words.")
+                )
+            entry["words"] = sorted(set(entry.get("words", []) + words))[:100]
+        elif setting == "whitelist":
             wl: list = entry.get("whitelist", [])
             if value not in wl:
                 wl.append(value)

@@ -53,10 +53,10 @@ def test_application_tree_is_minimal() -> None:
         asyncio.run(bot.close())
 
 
-def test_message_content_intent_is_disabled() -> None:
+def test_message_content_intent_is_enabled() -> None:
     bot = Lucent()
     try:
-        assert bot.can_read_message_content is False
+        assert bot.can_read_message_content is True
         assert bot.command_prefix is not None
     finally:
         asyncio.run(bot.close())
@@ -129,15 +129,18 @@ def test_setup_builder_uses_valid_workflow_schema() -> None:
                     "safety_source": "any",
                     "safety_module": "automod",
                     "moderation_action": "warn",
+                    "has_role": "123456789012345678",
+                    "channel_in": "123456789012345678",
                 }.get(condition, "")
                 builder.action_value = {
                     "add_role": "123456789012345678",
                     "remove_role": "123456789012345678",
                     "timeout_member": "10",
                     "open_ticket": "Support",
+                    "wait": "10",
                 }.get(action, "Hello from Lucent!")
                 definition = validate_workflow(builder.definition())
-                validate_supported_workflow(definition, can_read_message_content=False)
+                validate_supported_workflow(definition, can_read_message_content=True)
 
 
 def test_setup_builder_rejects_non_numeric_values() -> None:

@@ -72,11 +72,7 @@ class Lucent(commands.Bot):
             invites=True,
             members=True,
             messages=True,
-            # Message Content is not available: mention commands, interactions
-            # and metadata-based protection work without it. Content scanners
-            # are surfaced as unavailable/future instead of silently matching
-            # against empty strings.
-            message_content=False,
+            message_content=True,
             reactions=True,
             moderation=True,
             integrations=True,
@@ -116,9 +112,12 @@ class Lucent(commands.Bot):
             else None
         )
         try:
-            if guild is None:
-                await self.tree.sync()
-            else:
+            # Global sync replaces the global command registry and prunes stale
+            # app commands. A development guild sync alone leaves old globals
+            # visible in Discord's picker indefinitely.
+            await self.tree.sync()
+            if guild is not None:
+                self.tree.copy_global_to(guild=guild)
                 await self.tree.sync(guild=guild)
         except discord.DiscordException as exc:
             logger.warning("Slash command sync failed: %s", exc)

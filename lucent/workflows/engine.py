@@ -20,10 +20,15 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 import discord
 
+from core.entitlements import Limit, Tier, limit_for_tier
 from workflows.actions import ActionRegistry, ActionResult, build_variables
 from workflows.conditions import ConditionEvaluator
 from workflows.repository import WorkflowRepository
-from workflows.schema import WorkflowValidationError, validate_supported_workflow
+from workflows.schema import (
+    WorkflowValidationError,
+    validate_supported_workflow,
+    validate_tier_workflow,
+)
 from workflows.triggers import TRIGGERS, TriggerRegistry, WorkflowContext
 
 logger = logging.getLogger("bot")
@@ -167,7 +172,16 @@ class WorkflowEngine:
         outcomes: list[WorkflowRunOutcome] = []
         try:
             definitions = await self.workflows_for(ctx.guild.id)
-            for workflow in definitions:
+            service = getattr(self.bot, "entitlements", None)
+            tier = (
+                await service.tier_for(ctx.guild.id)
+                if service is not None
+                else Tier.FREE
+            )
+            active_cap = limit_for_tier(Limit.WORKFLOWS_ACTIVE, tier)
+            for ordinal, workflow in enumerate(definitions):
+                if active_cap is not None and ordinal >= active_cap:
+                    continue
                 workflow_id = int(workflow["id"])
                 if workflow_id in ctx.seen_workflows:
                     continue
@@ -180,6 +194,13 @@ class WorkflowEngine:
                         continue
                 if not self.triggers.matches(workflow, ctx):
                     continue
+                try:
+                    validate_tier_workflow(workflow, tier)
+                except WorkflowValidationError:
+                    logger.info(
+                        "Skipping workflow %s outside current tier limits", workflow_id
+                    )
+                    continue
                 run_key = f"{ctx.guild.id}:{workflow_id}:{event_key}"
                 async with self._workflow_lock(workflow_id):
                     evaluation = await self.conditions.evaluate(
@@ -189,6 +210,11 @@ class WorkflowEngine:
                         guild_id=ctx.guild.id,
                         cooldown_checker=(
                             self.repo.cooldown_ready if self.repo.available else None
+                        ),
+                        previous_result_checker=(
+                            self.repo.previous_action_status
+                            if self.repo.available
+                            else None
                         ),
                     )
                     if not evaluation.passed:

@@ -41,6 +41,7 @@ TRIGGER_TYPES = (
     "member_join",
     "member_leave",
     "message_create",
+    "message_edit",
     "message_delete",
     "reaction_add",
     "role_update",
@@ -52,6 +53,9 @@ TRIGGER_TYPES = (
 
 CONDITION_TYPES = (
     "account_age_lt",
+    "has_permission",
+    "time_window",
+    "previous_result",
     "contains_link",
     "contains_text",
     "has_role",
@@ -67,6 +71,9 @@ CONDITION_TYPES = (
 )
 
 ACTION_TYPES = (
+    "delete_message",
+    "notify_staff",
+    "wait",
     "add_role",
     "remove_role",
     "send_embed",
@@ -79,7 +86,21 @@ ACTION_TYPES = (
     "set_scheduled_task",
 )
 
-MESSAGE_CONTENT_TRIGGERS = frozenset({"message_create"})
+PLUS_CONDITIONS = frozenset({"has_permission", "time_window", "previous_result"})
+PLUS_ACTIONS = frozenset(
+    {
+        "delete_message",
+        "notify_staff",
+        "wait",
+        "create_moderation_case",
+        "set_scheduled_task",
+        "timeout_member",
+        "open_ticket",
+    }
+)
+PRO_WORKFLOW_ACTIONS = frozenset({"add_role", "remove_role"})
+
+MESSAGE_CONTENT_TRIGGERS = frozenset({"message_create", "message_edit"})
 MESSAGE_CONTENT_TRIGGER_KEYS = frozenset({"contains_text", "match", "regex"})
 MESSAGE_CONTENT_CONDITIONS = frozenset({"contains_link", "contains_text"})
 
@@ -525,6 +546,7 @@ _TRIGGER_VALIDATORS: dict[str, Callable[[dict[str, Any]], dict[str, Any]]] = {
     "member_join": _validate_empty,
     "member_leave": _validate_empty,
     "message_create": _validate_message_create,
+    "message_edit": _validate_message_create,
     "message_delete": _validate_channel_filter,
     "reaction_add": _validate_reaction_add,
     "role_update": _validate_role_update,
@@ -562,6 +584,12 @@ def _validate_condition(raw: Any, index: int) -> dict[str, Any]:
 
     schemas: dict[str, tuple[set[str], set[str]]] = {
         "account_age_lt": ({"days", "negate"}, {"days"}),
+        "has_permission": ({"permission", "negate"}, {"permission"}),
+        "time_window": (
+            {"start", "end", "timezone", "days", "negate"},
+            {"start", "end"},
+        ),
+        "previous_result": ({"index", "status", "negate"}, {"index", "status"}),
         "contains_link": ({"negate"}, set()),
         "contains_text": ({"text", "match", "negate"}, {"text"}),
         "has_role": ({"role_id", "negate"}, {"role_id"}),
@@ -587,6 +615,60 @@ def _validate_condition(raw: Any, index: int) -> dict[str, Any]:
     if kind == "account_age_lt":
         out["days"] = _integer(
             condition["days"], f"{field}.days", minimum=1, maximum=36500
+        )
+        negate()
+    elif kind == "has_permission":
+        permission = _choice(
+            condition["permission"],
+            f"{field}.permission",
+            tuple(
+                sorted(
+                    {
+                        "administrator",
+                        "manage_guild",
+                        "manage_messages",
+                        "manage_roles",
+                        "manage_channels",
+                        "kick_members",
+                        "ban_members",
+                        "moderate_members",
+                    }
+                )
+            ),
+        )
+        out["permission"] = permission
+        negate()
+    elif kind == "time_window":
+        out["start"] = _string(condition["start"], f"{field}.start", maximum=5)
+        out["end"] = _string(condition["end"], f"{field}.end", maximum=5)
+        for key in ("start", "end"):
+            try:
+                hour, minute = (int(part) for part in out[key].split(":"))
+                if not (0 <= hour <= 23 and 0 <= minute <= 59):
+                    raise ValueError
+            except ValueError as exc:
+                raise WorkflowValidationError(
+                    f"`{field}.{key}` must be HH:MM.", field=f"{field}.{key}"
+                ) from exc
+        out["timezone"] = _timezone(
+            condition.get("timezone", "UTC"), f"{field}.timezone"
+        )
+        days = condition.get("days", list(range(7)))
+        if not isinstance(days, list) or any(
+            isinstance(day, bool) or not isinstance(day, int) or not 0 <= day <= 6
+            for day in days
+        ):
+            raise WorkflowValidationError(
+                f"`{field}.days` must contain weekdays 0-6.", field=f"{field}.days"
+            )
+        out["days"] = days
+        negate()
+    elif kind == "previous_result":
+        out["index"] = _integer(
+            condition["index"], f"{field}.index", minimum=0, maximum=_MAX_ACTIONS - 1
+        )
+        out["status"] = _choice(
+            condition["status"], f"{field}.status", ("success", "failed", "skipped")
         )
         negate()
     elif kind == "contains_link":
@@ -671,6 +753,9 @@ def _validate_action(raw: Any, index: int) -> dict[str, Any]:
     kind = _choice(action["type"], f"{field}.type", ACTION_TYPES)
 
     schemas: dict[str, tuple[set[str], set[str]]] = {
+        "delete_message": (set(), set()),
+        "notify_staff": ({"channel_id", "message"}, {"message"}),
+        "wait": ({"seconds"}, {"seconds"}),
         "add_role": ({"role_id"}, {"role_id"}),
         "remove_role": ({"role_id"}, {"role_id"}),
         "send_embed": (
@@ -705,6 +790,18 @@ def _validate_action(raw: Any, index: int) -> dict[str, Any]:
 
     if kind in ("add_role", "remove_role"):
         out["role_id"] = _snowflake(action["role_id"], f"{field}.role_id")
+    elif kind == "delete_message":
+        pass
+    elif kind == "notify_staff":
+        if "channel_id" in action:
+            out["channel_id"] = _snowflake(action["channel_id"], f"{field}.channel_id")
+        out["message"] = _string(
+            action["message"], f"{field}.message", maximum=_MAX_TEXT
+        )
+    elif kind == "wait":
+        out["seconds"] = _integer(
+            action["seconds"], f"{field}.seconds", minimum=1, maximum=300
+        )
     elif kind == "send_embed":
         if "channel_id" in action:
             out["channel_id"] = _snowflake(action["channel_id"], f"{field}.channel_id")
@@ -971,6 +1068,38 @@ def validate_supported_workflow(
             )
 
 
+def validate_guild_references(definition: dict[str, Any], guild: Any) -> None:
+    """Reject stale channel/role references before a definition is activated."""
+    trigger = definition.get("trigger_config") or {}
+    channel_ids: set[int] = set(trigger.get("channel_ids") or [])
+    role_ids: set[int] = set()
+    for condition in definition.get("conditions") or []:
+        if condition.get("type") == "channel_in":
+            channel_ids.update(condition.get("channel_ids") or [])
+        elif condition.get("type") == "has_role":
+            role_ids.add(int(condition["role_id"]))
+    for action in definition.get("actions") or []:
+        if action.get("channel_id"):
+            channel_ids.add(int(action["channel_id"]))
+        if action.get("support_role_id"):
+            role_ids.add(int(action["support_role_id"]))
+        if action.get("type") in {"add_role", "remove_role"}:
+            role_ids.add(int(action["role_id"]))
+    for channel_id in channel_ids:
+        if (
+            guild.get_channel(channel_id) is None
+            and getattr(guild, "get_thread", lambda _id: None)(channel_id) is None
+        ):
+            raise WorkflowValidationError(
+                f"Channel `{channel_id}` is not in this server.", field="channel_id"
+            )
+    for role_id in role_ids:
+        if guild.get_role(role_id) is None:
+            raise WorkflowValidationError(
+                f"Role `{role_id}` is not in this server.", field="role_id"
+            )
+
+
 @dataclass(frozen=True)
 class WorkflowDefinition:
     """Portable representation of a validated workflow definition."""
@@ -1067,6 +1196,46 @@ def limits_for_tier(tier: Tier) -> WorkflowLimits:
     )
 
 
+def validate_tier_workflow(definition: dict[str, Any], tier: Tier) -> None:
+    """Apply feature and action quotas consistently during activation and runs."""
+    limits = limits_for_tier(tier)
+    actions = definition.get("actions") or []
+    conditions = definition.get("conditions") or []
+    if limits.max_actions is not None and len(actions) > limits.max_actions:
+        raise WorkflowValidationError(
+            quota_message(Limit.WORKFLOWS_ACTIONS, tier, used=len(actions)),
+            field="actions",
+        )
+    if tier < Tier.PLUS and any(
+        item.get("type") in PLUS_CONDITIONS for item in conditions
+    ):
+        raise WorkflowValidationError(
+            "Advanced workflow conditions require Plus.", field="conditions"
+        )
+    if tier < Tier.PLUS and any(
+        item.get("type") == "contains_text" and item.get("match") == "regex"
+        for item in conditions
+    ):
+        raise WorkflowValidationError(
+            "Regex workflow conditions require Plus.", field="conditions"
+        )
+    trigger = definition.get("trigger_config") or {}
+    if tier < Tier.PLUS and trigger.get("match") == "regex":
+        raise WorkflowValidationError(
+            "Regex workflow triggers require Plus.", field="trigger_config"
+        )
+    if tier < Tier.PLUS and any(item.get("type") in PLUS_ACTIONS for item in actions):
+        raise WorkflowValidationError(
+            "Advanced workflow actions require Plus.", field="actions"
+        )
+    if tier < Tier.PRO and any(
+        item.get("type") in PRO_WORKFLOW_ACTIONS for item in actions
+    ):
+        raise WorkflowValidationError(
+            "Workflow role actions require Pro.", field="actions"
+        )
+
+
 async def resolve_tier(
     source: Any,
     guild_id: int,
@@ -1152,6 +1321,7 @@ async def enforce_tier_limits(
     guild_id: int,
     *,
     actions: list[dict[str, Any]],
+    conditions: list[dict[str, Any]] | None = None,
     enabled: bool = True,
     workflow_id: int | None = None,
     tier: Tier | None = None,
@@ -1161,12 +1331,9 @@ async def enforce_tier_limits(
     resolved = await resolve_tier(source, guild_id, tier=tier)
     limits = limits_for_tier(resolved)
 
-    if limits.max_actions is not None and len(actions) > limits.max_actions:
-        raise WorkflowValidationError(
-            quota_message(Limit.WORKFLOWS_ACTIONS, resolved, used=len(actions))
-            + " Disable an action or upgrade with `@Lucent premium`.",
-            field="actions",
-        )
+    validate_tier_workflow(
+        {"actions": actions, "conditions": conditions or []}, resolved
+    )
 
     if enabled and limits.max_active is not None:
         used = await count_active_workflows(source, guild_id, exclude_id=workflow_id)

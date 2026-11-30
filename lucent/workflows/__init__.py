@@ -31,7 +31,9 @@ from workflows.schema import (
     register_custom_trigger,
     resolve_tier,
     unregister_custom_trigger,
+    validate_guild_references,
     validate_supported_workflow,
+    validate_tier_workflow,
     validate_workflow,
 )
 from workflows.triggers import (
@@ -77,5 +79,7 @@ __all__ = [
     "resolve_tier",
     "unregister_custom_trigger",
     "validate_supported_workflow",
+    "validate_guild_references",
+    "validate_tier_workflow",
     "validate_workflow",
 ]

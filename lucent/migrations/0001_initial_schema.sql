@@ -1,6 +1,6 @@
--- This is the first managed migration. The Discord engine is a new deployment:
--- no legacy data is imported. Repeatable bootstrap SQL has been replaced by an
--- ordered migration ledger so future schema changes are explicit and reviewable.
+-- This is the first managed migration. The runtime archives recognized legacy
+-- tables before this migration and restores compatible rows afterward. The
+-- migration ledger makes the schema changes explicit and reviewable.
 
 CREATE TABLE IF NOT EXISTS schema_migrations (
     version INTEGER PRIMARY KEY,

@@ -171,6 +171,93 @@ class WorkflowRepository:
         )
         return self._definition(row) if row is not None else None
 
+    async def create_limited(
+        self, bot: Any, guild_id: int, definition: dict[str, Any], created_by: int
+    ) -> dict[str, Any] | None:
+        """Atomically enforce plan quotas and insert under a per-guild lock."""
+        if self.pool is None:
+            return None
+        async with self.pool.acquire() as connection:
+            async with connection.transaction():
+                await connection.execute("SELECT pg_advisory_xact_lock($1)", guild_id)
+                tier = (
+                    await bot.entitlements.tier_for(guild_id)
+                    if getattr(bot, "entitlements", None)
+                    else await schema.resolve_tier(connection, guild_id)
+                )
+                await schema.enforce_tier_limits(
+                    connection,
+                    guild_id,
+                    actions=definition["actions"],
+                    conditions=definition.get("conditions", []),
+                    enabled=bool(definition.get("enabled", True)),
+                    tier=tier,
+                )
+                row = await connection.fetchrow(
+                    "INSERT INTO workflow_definitions "
+                    "(definition_id, guild_id, name, description, enabled, schema_version, revision, trigger_type, trigger_config, conditions, actions, created_by) "
+                    "VALUES ($1::uuid,$2,$3,$4,$5,$6,1,$7,$8::jsonb,$9::jsonb,$10::jsonb,$11) "
+                    f"RETURNING {_DEFINITION_COLUMNS}",
+                    str(uuid.uuid4()),
+                    guild_id,
+                    definition["name"],
+                    definition.get("description", ""),
+                    bool(definition.get("enabled", True)),
+                    int(
+                        definition.get("schema_version")
+                        or schema.CURRENT_SCHEMA_VERSION
+                    ),
+                    definition["trigger_type"],
+                    _json(definition["trigger_config"]),
+                    _json(definition["conditions"]),
+                    _json(definition["actions"]),
+                    created_by,
+                )
+        return self._definition(row) if row is not None else None
+
+    async def set_enabled_limited(
+        self, bot: Any, guild_id: int, workflow_id: int, enabled: bool
+    ) -> dict[str, Any] | None:
+        if self.pool is None:
+            return None
+        async with self.pool.acquire() as connection:
+            async with connection.transaction():
+                await connection.execute("SELECT pg_advisory_xact_lock($1)", guild_id)
+                row = await connection.fetchrow(
+                    f"SELECT {_DEFINITION_COLUMNS} FROM workflow_definitions WHERE id=$1 AND guild_id=$2 FOR UPDATE",
+                    workflow_id,
+                    guild_id,
+                )
+                if row is None:
+                    return None
+                if enabled:
+                    tier = (
+                        await bot.entitlements.tier_for(guild_id)
+                        if getattr(bot, "entitlements", None)
+                        else await schema.resolve_tier(connection, guild_id)
+                    )
+                    definition = self._definition(row)
+                    if definition is None:
+                        raise schema.WorkflowValidationError(
+                            "Stored workflow is invalid."
+                        )
+                    await schema.enforce_tier_limits(
+                        connection,
+                        guild_id,
+                        actions=definition["actions"],
+                        conditions=definition["conditions"],
+                        enabled=True,
+                        workflow_id=workflow_id,
+                        tier=tier,
+                    )
+                row = await connection.fetchrow(
+                    f"UPDATE workflow_definitions SET enabled=$3, updated_at=NOW() WHERE id=$1 AND guild_id=$2 RETURNING {_DEFINITION_COLUMNS}",
+                    workflow_id,
+                    guild_id,
+                    bool(enabled),
+                )
+        return self._definition(row) if row is not None else None
+
     async def update(
         self, guild_id: int, workflow_id: int, definition: dict[str, Any]
     ) -> dict[str, Any] | None:
@@ -266,6 +353,34 @@ class WorkflowRepository:
             status,
             _json(action_results or []),
             (str(error)[:2000] if error else None),
+        )
+
+    async def cleanup_history(self, retention_days: int) -> int:
+        """Delete execution records older than the configured retention window."""
+        if self.pool is None:
+            return 0
+        days = max(1, int(retention_days))
+        status = await self.pool.execute(
+            "DELETE FROM workflow_runs WHERE started_at < NOW() - ($1 * INTERVAL '1 day')",
+            days,
+        )
+        try:
+            return int(status.rsplit(" ", 1)[-1])
+        except (AttributeError, ValueError):
+            return 0
+
+    async def previous_action_status(
+        self, workflow_id: int, guild_id: int, index: int
+    ) -> str | None:
+        if self.pool is None:
+            return None
+        return await self.pool.fetchval(
+            "SELECT action_results->$3->>'status' FROM workflow_runs "
+            "WHERE workflow_id=$1 AND guild_id=$2 AND status IN ('completed','failed') "
+            "ORDER BY started_at DESC LIMIT 1",
+            workflow_id,
+            guild_id,
+            index,
         )
 
     async def set_state(

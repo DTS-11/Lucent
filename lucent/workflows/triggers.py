@@ -331,7 +331,12 @@ class TriggerRegistry:
         config = workflow.get("trigger_config") or {}
         trigger = ctx.trigger_type
 
-        if trigger in ("message_create", "message_delete", "ticket_created"):
+        if trigger in (
+            "message_create",
+            "message_edit",
+            "message_delete",
+            "ticket_created",
+        ):
             if (
                 config.get("ignore_bots", True)
                 and ctx.user is not None
@@ -342,7 +347,10 @@ class TriggerRegistry:
             channel_id = getattr(ctx.channel, "id", None)
             if channel_ids and channel_id not in channel_ids:
                 return False
-            if trigger == "message_create" and "contains_text" in config:
+            if (
+                trigger in ("message_create", "message_edit")
+                and "contains_text" in config
+            ):
                 return _matches_text(
                     ctx.content(),
                     config["contains_text"],

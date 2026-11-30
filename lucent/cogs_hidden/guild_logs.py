@@ -15,6 +15,7 @@ from humanfriendly import format_timespan
 
 from core.bot import Lucent
 from core.cog import Cog
+from core.entitlements import Feature, Tier, minimum_tier
 from utils.embed import green_embed, guild_embed, orange_embed, red_embed
 from utils.formats import format_date
 
@@ -81,7 +82,15 @@ class GuildLogs(Cog):
     async def check_log_enabled(self, guild_id: int, module_type: str) -> bool:
         """Return whether ``module_type`` or ``all`` logging is enabled."""
         _, modules = await self._guild_log_config(guild_id)
-        return "all" in modules or module_type.lower() in modules
+        module = module_type.lower()
+        service = getattr(self.bot, "entitlements", None)
+        tier = await service.tier_for(guild_id) if service is not None else Tier.FREE
+        advanced = {"integrations", "invites", "messages", "voice"}
+        if module in advanced and tier < minimum_tier(Feature.LOGGING_ADVANCED):
+            return False
+        if module == "all":
+            return "all" in modules and tier >= minimum_tier(Feature.LOGGING_ADVANCED)
+        return "all" in modules or module in modules
 
     @Cog.listener()
     async def on_message_edit(self, before: discord.Message, after: discord.Message):

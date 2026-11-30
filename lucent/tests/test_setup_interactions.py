@@ -118,7 +118,9 @@ class _ModalInteraction:
         self.message = _BuilderMessage(log)
 
 
-def test_workflow_modals_refresh_the_builder_message(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_workflow_modals_refresh_the_builder_message(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     class _FakeModal:
         def __init__(self, title: str, label: str, default: str = "") -> None:
             self.value = SimpleNamespace(value="updated")

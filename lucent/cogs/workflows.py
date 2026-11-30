@@ -18,7 +18,7 @@ from discord.ext.commands import Context
 
 from core.bot import Lucent
 from core.cog import Cog
-from core.entitlements import Limit, limit_for_tier, plan
+from core.entitlements import Feature, Limit, Tier, limit_for_tier, minimum_tier, plan
 from utils.config import UPGRADE_URL
 from utils.embed import ctx_embed, green_embed, orange_embed, red_embed
 from workflows import (
@@ -29,6 +29,7 @@ from workflows import (
     export_workflow,
     import_workflow,
     resolve_tier,
+    validate_guild_references,
     validate_supported_workflow,
     validate_workflow,
 )
@@ -166,7 +167,7 @@ class Workflows(Cog, emoji="\N{GEAR}"):
                     description=(
                         "Use `@Lucent workflow <command>`. Options: `list`, `view`, "
                         "`toggle`, `delete`, `create`, `import`, `export`, "
-                        "`templates`, `status`."
+                        "`templates`, `status`, `history`."
                     )
                 )
             )
@@ -283,6 +284,46 @@ class Workflows(Cog, emoji="\N{GEAR}"):
             )
         await ctx.send(embed=em)
 
+    @workflow.command(name="history")
+    @commands.guild_only()
+    @commands.has_permissions(manage_guild=True)
+    async def workflow_history(self, ctx: Context, limit: int = 10) -> None:
+        """Show recent workflow executions (Pro)."""
+        if ctx.guild is None or not self.repo.available:
+            return await self._no_db(ctx)
+        service = getattr(self.bot, "entitlements", None)
+        tier = (
+            await service.tier_for(ctx.guild.id) if service is not None else Tier.FREE
+        )
+        if tier < minimum_tier(Feature.WORKFLOWS_HISTORY):
+            return await ctx.send(
+                embed=orange_embed(
+                    description=f"Workflow history requires Pro. [Upgrade]({UPGRADE_URL})"
+                )
+            )
+        limit = min(50, max(1, limit))
+        rows = await self.bot.db.fetch(
+            "SELECT r.workflow_id,w.name,r.trigger_type,r.status,r.started_at,r.error "
+            "FROM workflow_runs r LEFT JOIN workflow_definitions w ON w.id=r.workflow_id "
+            "WHERE r.guild_id=$1 ORDER BY r.started_at DESC LIMIT $2",
+            ctx.guild.id,
+            limit,
+        )
+        if not rows:
+            return await ctx.send(
+                embed=orange_embed(description="No workflow executions recorded yet.")
+            )
+        em = await ctx_embed(ctx, title="Recent Workflow Runs")
+        lines = []
+        for row in rows:
+            name = row["name"] or f"#{row['workflow_id']}"
+            lines.append(
+                f"`{row['status']}` **{name}** · `{row['trigger_type']}` · "
+                f"<t:{int(row['started_at'].timestamp())}:R>"
+            )
+        em.description = "\n".join(lines)[:4000]
+        await ctx.send(embed=em)
+
     @workflow.command(name="toggle")
     async def workflow_toggle(self, ctx: Context, workflow_id: int) -> None:
         """Toggle a workflow's enabled state."""
@@ -298,19 +339,17 @@ class Workflows(Cog, emoji="\N{GEAR}"):
                 validate_supported_workflow(
                     row, can_read_message_content=self.bot.can_read_message_content
                 )
+                validate_guild_references(row, ctx.guild)
             except WorkflowValidationError as exc:
                 return await self._error(ctx, exc)
         try:
-            await enforce_tier_limits(
-                self.bot,
-                ctx.guild.id,
-                actions=row["actions"],
-                enabled=new_state,
-                workflow_id=workflow_id,
+            updated = await self.repo.set_enabled_limited(
+                self.bot, ctx.guild.id, workflow_id, new_state
             )
         except WorkflowValidationError as exc:
             return await self._error(ctx, exc)
-        await self.repo.toggle(ctx.guild.id, workflow_id, new_state)
+        if updated is None:
+            return await self._not_found(ctx, workflow_id)
         await self._invalidated(ctx.guild.id)
         await ctx.send(
             embed=green_embed(
@@ -476,13 +515,11 @@ class Workflows(Cog, emoji="\N{GEAR}"):
             validate_supported_workflow(
                 definition, can_read_message_content=self.bot.can_read_message_content
             )
-            tier = await enforce_tier_limits(
-                self.bot,
-                ctx.guild.id,
-                actions=definition["actions"],
-                enabled=definition["enabled"],
+            validate_guild_references(definition, ctx.guild)
+            tier = await self._tier(ctx.guild.id)
+            created = await self.repo.create_limited(
+                self.bot, ctx.guild.id, definition, ctx.author.id
             )
-            created = await self.repo.create(ctx.guild.id, definition, ctx.author.id)
         except WorkflowValidationError as exc:
             return await self._error(ctx, exc)
         if created is None:

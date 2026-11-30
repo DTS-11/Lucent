@@ -7,6 +7,7 @@ evaluates user-provided code; template variables are plain string substitution.
 
 from __future__ import annotations
 
+import asyncio
 import datetime
 import hashlib
 import json
@@ -206,6 +207,43 @@ class ActionRegistry:
         return ActionResult(index, kind, "success", role.name)
 
     _action_remove_role = _action_add_role
+
+    async def _action_delete_message(self, action, ctx, variables, workflow, index):
+        message = ctx.message
+        me = self._me(ctx)
+        if message is None or me is None:
+            return ActionResult(index, "delete_message", "skipped", "no source message")
+        permissions = (
+            message.channel.permissions_for(me)
+            if hasattr(message.channel, "permissions_for")
+            else None
+        )
+        if permissions is None or not permissions.manage_messages:
+            return ActionResult(
+                index, "delete_message", "skipped", "missing permission"
+            )
+        await message.delete()
+        return ActionResult(index, "delete_message", "success", str(message.id))
+
+    async def _action_notify_staff(self, action, ctx, variables, workflow, index):
+        channel = self._channel(ctx, action)
+        if channel is None:
+            return ActionResult(
+                index, "notify_staff", "skipped", "no permitted channel"
+            )
+        await channel.send(
+            render(action["message"], variables),
+            allowed_mentions=discord.AllowedMentions(
+                roles=True, users=False, everyone=False
+            ),
+        )
+        return ActionResult(
+            index, "notify_staff", "success", str(getattr(channel, "id", ""))
+        )
+
+    async def _action_wait(self, action, ctx, variables, workflow, index):
+        await asyncio.sleep(int(action["seconds"]))
+        return ActionResult(index, "wait", "success", f"{action['seconds']}s")
 
     async def _action_timeout_member(
         self,

@@ -194,31 +194,45 @@ class RoleMenus(Cog, emoji=1268853457855709255):
 
         tier = await _guild_tier(self.bot, ctx.guild.id)
         limit = TIER_LIMITS[tier]
-        count = (
-            await self.bot.db.fetchval(
-                "SELECT COUNT(*) FROM role_menus WHERE guild_id=$1", ctx.guild.id
-            )
-            or 0
-        )
+        async with self.bot.db.acquire() as connection:
+            async with connection.transaction():
+                await connection.execute(
+                    "SELECT pg_advisory_xact_lock($1)", ctx.guild.id
+                )
+                count = int(
+                    await connection.fetchval(
+                        "SELECT COUNT(*) FROM role_menus WHERE guild_id=$1",
+                        ctx.guild.id,
+                    )
+                    or 0
+                )
+                if count >= limit:
+                    row = None
+                else:
+                    row = await connection.fetchrow(
+                        "INSERT INTO role_menus (guild_id, name, type, mode, created_by) "
+                        "VALUES ($1,$2,$3,$4,$5) ON CONFLICT (guild_id,name) DO NOTHING RETURNING id",
+                        ctx.guild.id,
+                        name,
+                        type_,
+                        mode,
+                        ctx.author.id,
+                    )
         if count >= limit:
             return await ctx.send(
                 embed=red_embed(
                     description=(
-                        f"{self.bot.no} {quota_message(Limit.ROLEMENUS_MAX, tier)}\n"
+                        f"{self.bot.no} {quota_message(Limit.ROLEMENUS_MAX, tier, used=count)}\n"
                         f"[Compare plans and upgrade]({UPGRADE_URL})."
                     )
                 )
             )
-
-        row = await self.bot.db.fetchrow(
-            "INSERT INTO role_menus (guild_id, name, type, mode, created_by) "
-            "VALUES ($1,$2,$3,$4,$5) RETURNING id",
-            ctx.guild.id,
-            name,
-            type_,
-            mode,
-            ctx.author.id,
-        )
+        if row is None:
+            return await ctx.send(
+                embed=red_embed(
+                    description="A role menu with that name already exists."
+                )
+            )
         await ctx.send(
             embed=green_embed(
                 description=(

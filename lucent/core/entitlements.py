@@ -174,7 +174,7 @@ _LIMIT_VALUES: dict[Limit, dict[Tier, int | None]] = {
 
 # Polar's cancellation is a scheduled change: paid access lasts until the end
 # of the current billing period. "canceled" is accepted for Polar's spelling.
-_ACTIVE_STATUSES = frozenset({"active", "cancelled", "canceled"})
+_ACTIVE_STATUSES = frozenset({"active", "cancelled", "canceled", "trialing"})
 
 # Billing updates are mirrored into the database by an external sync job. Cap
 # how long a stale tier can survive in memory when no invalidation is possible.

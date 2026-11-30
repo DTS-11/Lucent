@@ -1,6 +1,6 @@
 -- Remove legacy tables that survived 0001 because no replacement table or view
--- shares their name. None are referenced by the Discord engine; their data is
--- not migrated by design.
+-- shares their name. Their pre-migration snapshots remain in the lucent_legacy
+-- archive tables; no runtime equivalent exists for these records.
 
 DO $lucent_drop_orphans$
 DECLARE

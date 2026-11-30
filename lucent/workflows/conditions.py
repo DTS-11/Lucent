@@ -14,6 +14,7 @@ import re
 import time
 from dataclasses import dataclass, field
 from typing import Any
+from zoneinfo import ZoneInfo
 
 import discord
 
@@ -101,6 +102,7 @@ class ConditionEvaluator:
         workflow_id: int | None = None,
         guild_id: int | None = None,
         cooldown_checker: Any = None,
+        previous_result_checker: Any = None,
     ) -> Evaluation:
         """Return structured results; evaluation stops at the first failure."""
 
@@ -110,7 +112,14 @@ class ConditionEvaluator:
             kind = condition.get("type", "")
             negate = bool(condition.get("negate", False))
             base, detail = await self._base(
-                kind, condition, ctx, workflow_id, guild_id, cooldown_checker, negate
+                kind,
+                condition,
+                ctx,
+                workflow_id,
+                guild_id,
+                cooldown_checker,
+                previous_result_checker,
+                negate,
             )
             passed = base != negate
             evaluation.results.append(ConditionResult(kind, passed, negate, detail))
@@ -126,6 +135,7 @@ class ConditionEvaluator:
         workflow_id: int | None,
         guild_id: int,
         cooldown_checker: Any,
+        previous_result_checker: Any,
         negate: bool,
     ) -> tuple[bool, str]:
         if kind == "account_age_lt":
@@ -136,6 +146,50 @@ class ConditionEvaluator:
                 datetime.datetime.now(datetime.timezone.utc) - created
             ).total_seconds() / 86400
             return age < int(condition["days"]), f"age={age:.2f}d"
+
+        if kind == "has_permission":
+            member = ctx.member
+            permissions = getattr(member, "guild_permissions", None)
+            return bool(
+                getattr(permissions, condition["permission"], False)
+            ), "permission"
+
+        if kind == "time_window":
+            now = datetime.datetime.now(ZoneInfo(condition.get("timezone", "UTC")))
+            days = condition.get("days", list(range(7)))
+            start_h, start_m = (int(part) for part in condition["start"].split(":"))
+            end_h, end_m = (int(part) for part in condition["end"].split(":"))
+            current = now.hour * 60 + now.minute
+            start, end = start_h * 60 + start_m, end_h * 60 + end_m
+            in_range = (
+                (start <= current < end)
+                if start <= end
+                else (current >= start or current < end)
+            )
+            return now.weekday() in days and in_range, "local time"
+
+        if kind == "previous_result":
+            if previous_result_checker is not None and workflow_id is not None:
+                status = await previous_result_checker(
+                    workflow_id, guild_id, int(condition["index"])
+                )
+                return status == condition["status"], "previous workflow run"
+            source = ctx.event or ctx.alert or {}
+            results = (
+                source.get("previous_results")
+                or ctx.extra.get("previous_results")
+                or []
+            )
+            index = int(condition["index"])
+            if (
+                not isinstance(results, list)
+                or index >= len(results)
+                or not isinstance(results[index], dict)
+            ):
+                return False, "no prior result"
+            return str(results[index].get("status")) == condition[
+                "status"
+            ], "prior result"
 
         if kind == "contains_link":
             return bool(_LINK_REGEX.search(self._text(ctx.content()))), "content"

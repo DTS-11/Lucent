@@ -87,6 +87,27 @@ def test_fourth_migration_accepts_polar_canceled_status() -> None:
     assert "'cancelled'" in sql
 
 
+def test_billing_migration_preserves_canonical_subscription_tiers() -> None:
+    sql = (MIGRATIONS_DIR / "0005_legacy_tier_mapping.sql").read_text(encoding="utf-8")
+    assert "UPDATE subscriptions" in sql
+    assert "tier = CASE tier WHEN 1 THEN 1 WHEN 2 THEN 2 ELSE 0 END" in sql
+    assert "DROP TABLE" not in sql
+
+
+def test_history_retention_migration_indexes_execution_timestamp() -> None:
+    sql = (MIGRATIONS_DIR / "0006_workflow_history_retention.sql").read_text(
+        encoding="utf-8"
+    )
+    assert "CREATE INDEX IF NOT EXISTS workflow_runs_retention_idx" in sql
+    assert "workflow_runs (started_at)" in sql
+
+
+def test_legacy_restore_state_is_migration_managed_and_retryable() -> None:
+    sql = (MIGRATIONS_DIR / "0007_legacy_restore_state.sql").read_text(encoding="utf-8")
+    assert "CREATE TABLE IF NOT EXISTS legacy_restore_state" in sql
+    assert "migration_key TEXT PRIMARY KEY" in sql
+
+
 def test_no_legacy_table_is_left_for_fresh_deployments() -> None:
     combined = "\n".join(
         path.read_text(encoding="utf-8") for _, _, path in _migration_files()

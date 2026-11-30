@@ -178,40 +178,42 @@ class Tags(Cog, emoji=1268850578415681546):
             )
 
             limit = limit_for_tier(Limit.TAGS_MAX, tier) or 0
-            current_tags = await self.bot.db.fetchval(
-                "SELECT COUNT(*) FROM tags WHERE guild_id=$1", ctx.guild.id
-            )
-
-            if current_tags >= limit:
+            async with self.bot.db.acquire() as connection:
+                async with connection.transaction():
+                    await connection.execute(
+                        "SELECT pg_advisory_xact_lock($1)", ctx.guild.id
+                    )
+                    current_tags = int(
+                        await connection.fetchval(
+                            "SELECT COUNT(*) FROM tags WHERE guild_id=$1", ctx.guild.id
+                        )
+                        or 0
+                    )
+                    if current_tags >= limit:
+                        created = None
+                        outcome = "limit"
+                    else:
+                        created = await connection.fetchval(
+                            "INSERT INTO tags (guild_id, tag_name, content, creator) VALUES ($1,$2,$3,$4) ON CONFLICT DO NOTHING RETURNING tag_name",
+                            ctx.guild.id,
+                            name,
+                            content,
+                            ctx.author.id,
+                        )
+                        outcome = "created" if created else "duplicate"
+            if outcome == "limit":
                 return await ctx.send(
                     embed=red_embed(
                         description=(
-                            f"{self.bot.no} {quota_message(Limit.TAGS_MAX, tier)}\n"
+                            f"{self.bot.no} {quota_message(Limit.TAGS_MAX, tier, used=current_tags)}\n"
                             f"[Compare plans and upgrade]({UPGRADE_URL})."
                         )
                     )
                 )
-
-            data = await self.bot.db.fetchrow(
-                "SELECT tag_name FROM tags WHERE guild_id=$1 AND tag_name=$2",
-                ctx.guild.id,
-                name,
-            )
-
-            if data is None:
-                (
-                    await self.bot.db.execute(
-                        "INSERT INTO tags (guild_id, tag_name, content, creator) VALUES ($1, $2, $3, $4)",
-                        ctx.guild.id,
-                        name,
-                        content,
-                        ctx.author.id,
-                    )
-                )
+            if created:
                 await ctx.send(
                     embed=green_embed(f"{self.bot.yes} Tag created successfully!")
                 )
-
             else:
                 await ctx.send(
                     embed=red_embed(f"{self.bot.no} Tag with this name already exists!")

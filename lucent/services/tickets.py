@@ -109,6 +109,20 @@ class TicketService:
         )
         return dict(row) if row else None
 
+    async def set_panel_enabled(
+        self, guild_id: int, panel_id: int, enabled: bool
+    ) -> dict[str, Any] | None:
+        """Change a panel's availability without changing its configuration."""
+        if self.db is None:
+            return None
+        row = await self.db.fetchrow(
+            "UPDATE ticket_panels SET enabled=$3 WHERE id=$1 AND guild_id=$2 RETURNING *",
+            panel_id,
+            guild_id,
+            bool(enabled),
+        )
+        return dict(row) if row else None
+
     async def open_ticket(
         self,
         guild_id: int,
