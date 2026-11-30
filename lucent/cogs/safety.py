@@ -12,20 +12,30 @@ from discord.ext.commands import Context
 
 from core.bot import Lucent
 from core.cog import Cog
-from core.entitlements import Tier
+from core.entitlements import (
+    Feature,
+    Limit,
+    Tier,
+    limit_for_tier,
+    minimum_tier,
+    plan,
+    quota_message,
+)
 from services import get_protection
 from services.protection import (
     ALL_MODULES,
     ANTIALT_LEVELS,
-    BASIC_MODULES,
     CONTENT_MODULES,
     DEFAULT_ANTIALT,
     FREE_MODULES,
     MODULE_DESCRIPTIONS,
+    PLUS_MODULES,
     PRO_ACTIONS,
+    PRO_MODULES,
     ProtectionService,
     default_module_config,
 )
+from utils.config import UPGRADE_URL
 from utils.custom_checks import premium
 from utils.embed import ctx_embed, green_embed, orange_embed, red_embed
 
@@ -535,7 +545,7 @@ class ModuleToggleSelect(discord.ui.Select):
             discord.SelectOption(
                 label=m.replace("_", " ").title(),
                 description=(
-                    "[Unavailable] " + MODULE_DESCRIPTIONS.get(m, "")
+                    "Unavailable: requires Message Content"
                     if m in CONTENT_MODULES and not can_read_message_content
                     else MODULE_DESCRIPTIONS.get(m, "")
                 )[:100],
@@ -790,6 +800,16 @@ async def _guild_tier(bot: Lucent, guild_id: int) -> Tier:
     return await service.tier_for(guild_id)
 
 
+def _modules_for_tier(tier: Tier, can_read_content: bool) -> tuple[str, ...]:
+    """Modules a guild can actually configure, after tier and intent gates."""
+    return tuple(
+        module
+        for module in ALL_MODULES
+        if not (module in CONTENT_MODULES and not can_read_content)
+        and tier >= ProtectionService.required_tier(module)
+    )
+
+
 def _build_automod_status_embed(
     em: discord.Embed,
     guild: discord.Guild,
@@ -800,9 +820,7 @@ def _build_automod_status_embed(
     bot_no: str,
     can_read_message_content: bool = True,
 ) -> discord.Embed:
-    tier_label = {Tier.FREE: "Free", Tier.BASIC: "Basic ⭐", Tier.PRO: "Pro 💎"}.get(
-        tier, "Free"
-    )
+    tier_label = plan(tier).name
 
     em.title = "<:wrench:1268855253768339476>  AutoMod Configuration"
     em.description = (
@@ -824,40 +842,49 @@ def _build_automod_status_embed(
         return f"{marker} `{label}`"
 
     free_lines = [module_line(module) for module in FREE_MODULES]
-    basic_lines = [
-        module_line(module, locked=tier < Tier.BASIC) for module in BASIC_MODULES
+    plus_lines = [
+        module_line(module, locked=tier < minimum_tier(Feature.AUTOMOD_MODULES))
+        for module in PLUS_MODULES
+    ]
+    pro_lines = [
+        module_line(module, locked=tier < minimum_tier(Feature.PROTECTION_LOCKDOWN))
+        for module in PRO_MODULES
     ]
 
     em.add_field(name="Free Modules", value="\n".join(free_lines), inline=True)
-    em.add_field(name="Basic Modules", value="\n".join(basic_lines), inline=True)
+    em.add_field(name="Plus Modules", value="\n".join(plus_lines), inline=True)
+    em.add_field(name="Pro Modules", value="\n".join(pro_lines), inline=True)
 
     thresholds: list[dict] = sorted(
         module_config.get("thresholds", []), key=lambda t: t["warns"]
     )
-    shown = thresholds[:1] if tier == Tier.FREE else thresholds
+    threshold_cap = limit_for_tier(Limit.AUTOMOD_THRESHOLDS, tier)
+    shown = thresholds[:threshold_cap] if threshold_cap is not None else thresholds
     t_text = _threshold_summary(shown)
 
-    if tier == Tier.FREE and len(thresholds) > 1:
-        t_text += "\n🔒 Additional thresholds require **Basic**"
+    if threshold_cap is not None and len(thresholds) > threshold_cap:
+        t_text += f"\n🔒 Additional thresholds require **{plan(Tier.PLUS).name}**"
 
     em.add_field(name="Warn Thresholds", value=t_text, inline=False)
 
     overrides: dict = module_config.get("overrides", {})
-    if tier >= Tier.BASIC and overrides:
+    if tier >= minimum_tier(Feature.AUTOMOD_ADVANCED_SETTINGS) and overrides:
         lines = [
             f"<#{cid}>: {len(mods)} override(s)"
             for cid, mods in list(overrides.items())[:5]
         ]
         em.add_field(name="Channel Overrides", value="\n".join(lines), inline=False)
 
-    elif tier < Tier.BASIC:
+    elif tier < minimum_tier(Feature.AUTOMOD_ADVANCED_SETTINGS):
         em.add_field(
-            name="Channel Overrides", value="🔒 Requires **Basic**", inline=False
+            name="Channel Overrides",
+            value=f"🔒 Requires **{plan(Tier.PLUS).name}**",
+            inline=False,
         )
 
     decay = module_config.get("warn_decay_days")
 
-    if tier >= Tier.PRO:
+    if tier >= minimum_tier(Feature.AUTOMOD_DECAY):
         em.add_field(
             name="Warn Decay",
             value=f"Warns older than `{decay}` days don't count"
@@ -866,7 +893,11 @@ def _build_automod_status_embed(
             inline=False,
         )
     else:
-        em.add_field(name="Warn Decay", value="🔒 Requires **Pro**", inline=False)
+        em.add_field(
+            name="Warn Decay",
+            value=f"🔒 Requires **{plan(Tier.PRO).name}**",
+            inline=False,
+        )
 
     em.set_thumbnail(url=guild.icon.url if guild.icon else None)
     return em
@@ -930,11 +961,22 @@ class AutoModeration(Cog, emoji=1268880500248936491):
                 "`@Lucent automod enable` / `disable` — toggle system\n"
                 "`@Lucent automod enable <module>` — enable a module\n"
                 "`@Lucent automod disable <module>` — disable a module\n"
-                "`@Lucent automod modules` — bulk module manager  **[Basic]**\n"
-                "`@Lucent automod thresholds` — warn thresholds  **[Basic: unlimited / Free: 1]**\n"
-                "`@Lucent automod override #ch module on/off` — per-channel override  **[Basic]**\n"
-                "`@Lucent automod settings module key value` — tweak settings  **[Basic]**\n"
+                "`@Lucent automod modules` — bulk module manager  **[Plus]**\n"
+                "`@Lucent automod thresholds` — warn thresholds  **[Plus: unlimited / Free: 1]**\n"
+                "`@Lucent automod override #ch module on/off` — per-channel override  **[Plus]**\n"
+                "`@Lucent automod settings module key value` — tweak settings  **[Plus]**\n"
                 "`@Lucent automod decay <days>` — warn decay  **[Pro]**"
+            ),
+            inline=False,
+        )
+        em.add_field(
+            name="Availability",
+            value=(
+                "Metadata-based protection works on every plan. Content scanners "
+                "(banned words, caps, invites, emoji, zalgo, scam links, line and "
+                "character repeats) are future features while Message Content is "
+                "unavailable. "
+                f"[Compare plans]({UPGRADE_URL})."
             ),
             inline=False,
         )
@@ -953,11 +995,8 @@ class AutoModeration(Cog, emoji=1268880500248936491):
             row = await self._get_row(ctx.guild.id)
             config_data: dict = dict(row.get("config") or {})
 
-            configurable = tuple(
-                module
-                for module in FREE_MODULES
-                if self.bot.can_read_message_content or module not in CONTENT_MODULES
-            )
+            tier = await _guild_tier(self.bot, ctx.guild.id)
+            configurable = _modules_for_tier(tier, self.bot.can_read_message_content)
             for mod, default_entry in _default_module_config(configurable).items():
                 entry = config_data.get(mod, {})
                 if isinstance(entry, dict):
@@ -977,7 +1016,8 @@ class AutoModeration(Cog, emoji=1268880500248936491):
                     description=(
                         f"{self.bot.no} `{module}` is not a valid module.\n"
                         f"**Free:** {', '.join(f'`{m}`' for m in FREE_MODULES)}\n"
-                        f"**Basic:** {', '.join(f'`{m}`' for m in BASIC_MODULES)}"
+                        f"**Plus:** {', '.join(f'`{m}`' for m in PLUS_MODULES)}\n"
+                        f"**Pro:** {', '.join(f'`{m}`' for m in PRO_MODULES)}"
                     )
                 )
             )
@@ -986,17 +1026,22 @@ class AutoModeration(Cog, emoji=1268880500248936491):
             return await ctx.send(
                 embed=orange_embed(
                     description=(
-                        f"⭐ `{module.replace('_', ' ').title()}` reads message content "
-                        "and is unavailable because the Message Content intent is off."
+                        f"⚠️ `{module.replace('_', ' ').title()}` reads message content "
+                        "and is a future feature: the Message Content intent is unavailable."
                     )
                 )
             )
 
         tier = await _guild_tier(self.bot, ctx.guild.id)
-        if module in BASIC_MODULES and tier < Tier.BASIC:
+        required = self.protection.required_tier(module)
+        if tier < required:
             return await ctx.send(
                 embed=orange_embed(
-                    description=f"⭐ `{module.replace('_', ' ').title()}` requires **Basic** or higher."
+                    description=(
+                        f"🔒 `{module.replace('_', ' ').title()}` requires "
+                        f"**{plan(required).name}** or higher. "
+                        f"[Compare plans]({UPGRADE_URL})."
+                    )
                 )
             )
 
@@ -1049,9 +1094,9 @@ class AutoModeration(Cog, emoji=1268880500248936491):
     @automod.command(name="modules")
     @commands.guild_only()
     @commands.has_permissions(manage_guild=True)
-    @premium(Tier.BASIC)
+    @premium(Feature.AUTOMOD_MODULES)
     async def automod_modules(self, ctx: Context, mode: str = "enable"):
-        """Bulk interactive module manager.  [Basic]"""
+        """Bulk interactive module manager.  [Plus]"""
 
         if not ctx.guild:
             return
@@ -1065,13 +1110,7 @@ class AutoModeration(Cog, emoji=1268880500248936491):
             )
 
         tier = await _guild_tier(self.bot, ctx.guild.id)
-        available = FREE_MODULES + (BASIC_MODULES if tier >= Tier.BASIC else [])
-        if mode == "enable":
-            available = tuple(
-                module
-                for module in available
-                if self.bot.can_read_message_content or module not in CONTENT_MODULES
-            )
+        available = list(_modules_for_tier(tier, self.bot.can_read_message_content))
         if not available:
             return await ctx.send(
                 embed=orange_embed(
@@ -1134,7 +1173,7 @@ class AutoModeration(Cog, emoji=1268880500248936491):
     async def automod_thresholds(self, ctx: Context):
         """
         Manage warn → action thresholds.
-        Free: 1 threshold · Basic: unlimited · Pro: adds Temp Ban, Add/Remove Role
+        Free: 1 threshold · Plus: unlimited · Pro: adds Temp Ban, Add/Remove Role
         """
 
         if not ctx.guild:
@@ -1144,14 +1183,17 @@ class AutoModeration(Cog, emoji=1268880500248936491):
         row = await self._get_row(ctx.guild.id)
         cfg: dict = dict(row.get("config") or {})
         existing = cfg.get("thresholds", [])
-        is_pro = tier >= Tier.PRO
-        is_basic = tier >= Tier.BASIC
+        is_pro = tier >= minimum_tier(Feature.MODERATION_TEMPBAN)
+        is_plus = limit_for_tier(Limit.AUTOMOD_THRESHOLDS, tier) is None
 
         upsell = ""
-        if not is_basic:
-            upsell = "\n\n⭐ **Basic** unlocks unlimited stacked thresholds.\n💎 **Pro** unlocks Temp Ban, Add/Remove Role actions."
+        if not is_plus:
+            upsell = (
+                f"\n\n⭐ **{plan(Tier.PLUS).name}** unlocks unlimited stacked thresholds.\n"
+                f"💎 **{plan(Tier.PRO).name}** unlocks Temp Ban, Add/Remove Role actions."
+            )
         elif not is_pro:
-            upsell = "\n\n💎 **Pro** unlocks Temp Ban, Add Role, Remove Role actions."
+            upsell = f"\n\n💎 **{plan(Tier.PRO).name}** unlocks Temp Ban, Add Role, Remove Role actions."
 
         view = ThresholdBuilderView(ctx, existing, is_pro)
         msg = await ctx.send(
@@ -1172,13 +1214,17 @@ class AutoModeration(Cog, emoji=1268880500248936491):
 
         new_thresholds = view.thresholds
 
-        if not is_basic and len(new_thresholds) > 1:
-            new_thresholds = sorted(new_thresholds, key=lambda t: t["warns"])[:1]
+        threshold_cap = limit_for_tier(Limit.AUTOMOD_THRESHOLDS, tier)
+        if threshold_cap is not None and len(new_thresholds) > threshold_cap:
+            new_thresholds = sorted(new_thresholds, key=lambda t: t["warns"])[
+                :threshold_cap
+            ]
             await ctx.send(
                 embed=orange_embed(
                     description=(
-                        "⭐ Free plan supports **1 warn threshold**. "
-                        "Only the lowest was saved. Upgrade to **Basic** for unlimited."
+                        f"{quota_message(Limit.AUTOMOD_THRESHOLDS, tier)}\n"
+                        "Only the lowest thresholds were saved. "
+                        f"[Compare plans]({UPGRADE_URL})."
                     )
                 )
             )
@@ -1191,8 +1237,10 @@ class AutoModeration(Cog, emoji=1268880500248936491):
                     await ctx.send(
                         embed=orange_embed(
                             description=(
-                                f"💎 `{original_action}` requires **Pro** — replaced with `kick`. "
-                                "Upgrade to use Temp Ban, Add Role, or Remove Role."
+                                f"🔒 `{original_action}` requires "
+                                f"**{plan(Tier.PRO).name}** — replaced with `kick`. "
+                                f"[Compare plans]({UPGRADE_URL}) to use Temp Ban, "
+                                "Add Role, or Remove Role."
                             )
                         )
                     )
@@ -1211,7 +1259,7 @@ class AutoModeration(Cog, emoji=1268880500248936491):
     @automod.command(name="override")
     @commands.guild_only()
     @commands.has_permissions(manage_guild=True)
-    @premium(Tier.BASIC)
+    @premium(Feature.AUTOMOD_ADVANCED_SETTINGS)
     async def automod_override(
         self,
         ctx: Context,
@@ -1220,7 +1268,7 @@ class AutoModeration(Cog, emoji=1268880500248936491):
         state: str,
     ):
         """
-        Override a module for one channel.  [Basic]
+        Override a module for one channel.  [Plus]
         Example: `@Lucent automod override #resources message_spam off`
         """
 
@@ -1252,8 +1300,8 @@ class AutoModeration(Cog, emoji=1268880500248936491):
             return await ctx.send(
                 embed=orange_embed(
                     description=(
-                        f"⭐ `{module.replace('_', ' ').title()}` reads message content "
-                        "and is unavailable because the Message Content intent is off."
+                        f"⚠️ `{module.replace('_', ' ').title()}` reads message content "
+                        "and is a future feature: the Message Content intent is unavailable."
                     )
                 )
             )
@@ -1278,23 +1326,23 @@ class AutoModeration(Cog, emoji=1268880500248936491):
     @automod.command(name="settings")
     @commands.guild_only()
     @commands.has_permissions(manage_guild=True)
-    @premium(Tier.BASIC)
+    @premium(Feature.AUTOMOD_ADVANCED_SETTINGS)
     async def automod_settings(
         self, ctx: Context, module: str, setting: str, *, value: str
     ):
         """
-        Tweak a setting for a specific module.  [Basic]
+        Tweak a setting for a specific module.  [Plus]
 
         Examples:
         `@Lucent automod settings message_spam window_seconds 8`
         `@Lucent automod settings mass_mentions threshold 5`
-        `@Lucent automod settings join_rate threshold 8`
-        `@Lucent automod settings join_rate window_seconds 20`
+        `@Lucent automod settings join_rate threshold 8`  [Pro]
+        `@Lucent automod settings join_rate window_seconds 20`  [Pro]
         `@Lucent automod settings join_rate lockdown_minutes 10`  [Pro]
         `@Lucent automod settings default_avatar action kick`
 
         Content-reading modules such as `all_caps`, `emoji_spam` and `invites`
-        work when the Message Content intent is enabled for this application.
+        are future features while Message Content is unavailable.
         """
 
         if not ctx.guild:
@@ -1311,18 +1359,25 @@ class AutoModeration(Cog, emoji=1268880500248936491):
             return await ctx.send(
                 embed=orange_embed(
                     description=(
-                        f"⭐ `{module.replace('_', ' ').title()}` reads message content "
-                        "and is unavailable because the Message Content intent is off."
+                        f"⚠️ `{module.replace('_', ' ').title()}` reads message content "
+                        "and is a future feature: the Message Content intent is unavailable."
                     )
                 )
             )
 
-        if setting == "lockdown_minutes":
+        # A module's own tier can be higher than the command's Plus gate
+        # (join_rate is Pro), and PRO_SETTINGS adds setting-specific gates.
+        required = self.protection.required_tier(module, setting)
+        if required > minimum_tier(Feature.AUTOMOD_ADVANCED_SETTINGS):
             tier = await _guild_tier(self.bot, ctx.guild.id)
-            if tier < Tier.PRO:
+            if tier < required:
                 return await ctx.send(
                     embed=orange_embed(
-                        description="💎 `lockdown_minutes` is a **Pro** setting. Upgrade to customise the raid lockdown duration."
+                        description=(
+                            f"🔒 `{module} {setting}` requires the "
+                            f"**{plan(required).name}** plan. "
+                            f"[Compare plans]({UPGRADE_URL})"
+                        )
                     )
                 )
 
@@ -1355,7 +1410,7 @@ class AutoModeration(Cog, emoji=1268880500248936491):
     @automod.command(name="decay")
     @commands.guild_only()
     @commands.has_permissions(manage_guild=True)
-    @premium(Tier.PRO)
+    @premium(Feature.AUTOMOD_DECAY)
     async def automod_decay(self, ctx: Context, days: int):
         """
         Warns older than N days stop counting toward thresholds.  [Pro]

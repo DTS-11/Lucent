@@ -12,6 +12,7 @@ dependencies = [
     "discord-py",
     "emojis",
     "humanfriendly",
+    "jishaku",
     "python-dotenv",
 ]
 

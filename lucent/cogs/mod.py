@@ -18,7 +18,7 @@ from discord.ext.commands import Context
 
 from core.bot import Lucent
 from core.cog import Cog
-from core.entitlements import Tier
+from core.entitlements import Feature
 from services import get_logs, get_moderation, get_protection, get_tickets
 from services.logs import LOG_MODULES as _LOG_MODULES
 from services.moderation import WARN_ACTIONS, short_case_id
@@ -1811,7 +1811,7 @@ class Mod(Cog, emoji=1268851270136107048):
         )
 
     async def _clearwarns(self, ctx: Context, member: discord.Member):
-        """Clear ALL warnings for a member.  [Basic]"""
+        """Clear ALL warnings for a member.  [Plus]"""
 
         if not ctx.guild or not self.bot.db:
             return
@@ -2004,7 +2004,7 @@ class Mod(Cog, emoji=1268851270136107048):
                     )
                 )
             try:
-                await premium(Tier.BASIC).predicate(ctx)
+                await premium(Feature.MODERATION_ADVANCED).predicate(ctx)
             except commands.CheckFailure as exc:
                 return await ctx.send(str(exc))
             await self._clearwarns(ctx, member)
@@ -2111,10 +2111,17 @@ class Mod(Cog, emoji=1268851270136107048):
                 await self._lock_channel(ctx, role, channel)
             else:
                 await self._unlock_channel(ctx, role, channel)
-        elif locked:
-            await self._lock_server(ctx, role)
         else:
-            await self._unlock_server(ctx, role)
+            # Channel locks are core moderation; locking an entire server is
+            # part of the full protection/lockdown toolkit.
+            try:
+                await premium(Feature.PROTECTION_LOCKDOWN).predicate(ctx)
+            except commands.CheckFailure as exc:
+                return await ctx.send(str(exc))
+            if locked:
+                await self._lock_server(ctx, role)
+            else:
+                await self._unlock_server(ctx, role)
 
     @commands.command(name="role")
     @commands.guild_only()
@@ -2215,7 +2222,7 @@ class Mod(Cog, emoji=1268851270136107048):
     async def insights(self, ctx: Context) -> Any:
         """Detailed server insights (Pro)."""
         try:
-            await premium(Tier.PRO).predicate(ctx)
+            await premium(Feature.ANALYTICS_ENABLED).predicate(ctx)
         except commands.CheckFailure as exc:
             return await ctx.send(str(exc))
         await self._insights(ctx)

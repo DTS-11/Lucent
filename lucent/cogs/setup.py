@@ -18,9 +18,16 @@ from discord.ext.commands import Context
 
 from core.bot import Lucent
 from core.cog import Cog
-from core.entitlements import Tier
+from core.entitlements import (
+    Limit,
+    Tier,
+    limit_for_tier,
+    plan,
+    upgrade_tier,
+)
 from services import get_logs, get_protection, get_tickets
-from services.protection import ALL_MODULES, CONTENT_MODULES
+from services.protection import ALL_MODULES, CONTENT_MODULES, METADATA_MODULES
+from utils.config import UPGRADE_URL
 from utils.embed import green_embed, orange_embed, red_embed
 from workflows import (
     CURRENT_SCHEMA_VERSION,
@@ -57,6 +64,77 @@ ACTIONS: dict[str, str] = {
     "add_role": "Add a role (by ID)",
     "remove_role": "Remove a role (by ID)",
 }
+
+_COUNT_QUERIES = {
+    Limit.TAGS_MAX: "SELECT COUNT(*) FROM tags WHERE guild_id=$1",
+    Limit.ROLEMENUS_MAX: "SELECT COUNT(*) FROM role_menus WHERE guild_id=$1",
+}
+_PLAN_LIMITS = (
+    (Limit.WORKFLOWS_ACTIVE, "workflows"),
+    (Limit.WORKFLOWS_ACTIONS, "actions"),
+    (Limit.TAGS_MAX, "tags"),
+    (Limit.ROLEMENUS_MAX, "role menus"),
+    (Limit.AUTOMOD_THRESHOLDS, "warn thresholds"),
+)
+
+
+def _cap(limit: Limit, tier: Tier) -> str:
+    """Display the plan cap for *limit*, using plan metadata only."""
+
+    value = limit_for_tier(limit, tier)
+    return "unlimited" if value is None else str(value)
+
+
+def _usage(limit: Limit, tier: Tier, used: int | None = None) -> str:
+    """Format a live count against the plan cap for *limit*."""
+
+    cap = _cap(limit, tier)
+    return cap if used is None else f"{used} / {cap}"
+
+
+def _upgrade_hint(tier: Tier) -> str:
+    """Return one inline upgrade link when a higher plan adds a quota."""
+
+    next_tier = upgrade_tier(Limit.WORKFLOWS_ACTIVE, tier)
+    if next_tier is None:
+        return ""
+    return f" [Upgrade to {plan(next_tier).name}]({UPGRADE_URL})"
+
+
+def _plan_line(tier: Tier) -> str:
+    """One concise line naming the plan and what it unlocks."""
+
+    current = plan(tier)
+    limits = " · ".join(f"{_cap(limit, tier)} {label}" for limit, label in _PLAN_LIMITS)
+    return (
+        f"**Plan:** {current.name} — {current.tagline} · {limits}{_upgrade_hint(tier)}"
+    )
+
+
+def _usage_lines(tier: Tier, counts: dict[Limit, int]) -> str:
+    """Build the shared usage-vs-limit block for configuration embeds."""
+
+    return "\n".join(
+        (
+            f"Active workflows: {_usage(Limit.WORKFLOWS_ACTIVE, tier, counts.get(Limit.WORKFLOWS_ACTIVE, 0))}",
+            f"Actions per workflow: {_cap(Limit.WORKFLOWS_ACTIONS, tier)}",
+            f"Tags: {_usage(Limit.TAGS_MAX, tier, counts.get(Limit.TAGS_MAX, 0))}",
+            f"Role menus: {_usage(Limit.ROLEMENUS_MAX, tier, counts.get(Limit.ROLEMENUS_MAX, 0))}",
+            f"Warn thresholds: {_usage(Limit.AUTOMOD_THRESHOLDS, tier, counts.get(Limit.AUTOMOD_THRESHOLDS, 0))}",
+        )
+    )
+
+
+def _content_notice(bot: Any) -> str:
+    """Explain unavailable content checks without implying all safety is off."""
+
+    if getattr(bot, "can_read_message_content", False):
+        return ""
+    modules = ", ".join(name.replace("_", " ") for name in sorted(METADATA_MODULES))
+    return (
+        "Content-based checks are future/unavailable while the Message Content "
+        f"intent is off; metadata-based protection still works ({modules})."
+    )
 
 
 class _ReasonModal(ui.Modal):
@@ -166,10 +244,17 @@ class WorkflowBuilder:
 class SetupHubView(SetupView):
     """Top-level module and workflow setup hub."""
 
-    def __init__(self, cog: Setup, guild_id: int, user_id: int) -> None:
+    def __init__(
+        self,
+        cog: Setup,
+        guild_id: int,
+        user_id: int,
+        tier: Tier | None = None,
+    ) -> None:
         super().__init__(user_id)
         self.cog = cog
         self.guild_id = guild_id
+        self.tier = Tier.FREE if tier is None else tier
         self.workflow = WorkflowBuilder(guild_id)
 
     def embed(self) -> discord.Embed:
@@ -178,11 +263,10 @@ class SetupHubView(SetupView):
             "Bring your server operations together in one place. "
             "Use `@Lucent help` for the full command guide."
         )
-        if not self.cog.bot.can_read_message_content:
-            em.description += (
-                " Text-based automod and content workflow triggers are unavailable "
-                "because the Message Content intent is off."
-            )
+        notice = _content_notice(self.cog.bot)
+        if notice:
+            em.description += "\n" + notice
+        em.add_field(name="Plan", value=_plan_line(self.tier), inline=False)
         em.add_field(
             name="🛡️  Safety",
             value="Configure Anti-Alt and metadata-based AutoMod protection.",
@@ -242,8 +326,9 @@ class SetupSafetyView(SetupView):
             await interaction.response.send_message(
                 embed=red_embed(
                     description=(
-                        f"{self.parent.cog.bot.no} `{module}` needs the Message Content "
-                        "intent, which is not enabled."
+                        f"{self.parent.cog.bot.no} `{module}` is a future content-based "
+                        "module, unavailable while the Message Content intent is off. "
+                        "Metadata-based protection still works."
                     )
                 ),
                 ephemeral=True,
@@ -254,7 +339,10 @@ class SetupSafetyView(SetupView):
         if tier < required:
             await interaction.response.send_message(
                 embed=red_embed(
-                    description=f"{self.parent.cog.bot.no} `{module}` requires {required.name}."
+                    description=(
+                        f"{self.parent.cog.bot.no} `{module}` requires the "
+                        f"{plan(required).name} plan. [Upgrade]({UPGRADE_URL})"
+                    )
                 ),
                 ephemeral=True,
             )
@@ -317,9 +405,12 @@ class WorkflowTypeView(SetupView):
             await interaction.response.send_modal(modal)
             await modal.wait()
             self.parent.workflow.condition_value = str(modal.value.value)
-            await interaction.edit_original_response(
-                embed=self.parent.cog.workflow_embed(self.parent.workflow), view=self
-            )
+            # The component interaction was answered with a modal, so it has no
+            # original response to edit. Refresh the builder message directly.
+            if interaction.message is not None:
+                await interaction.message.edit(
+                    embed=self.parent.cog.workflow_embed(self.parent.workflow), view=self
+                )
         else:
             await interaction.response.edit_message(
                 embed=self.parent.cog.workflow_embed(self.parent.workflow), view=self
@@ -341,9 +432,10 @@ class WorkflowTypeView(SetupView):
         await interaction.response.send_modal(modal)
         await modal.wait()
         self.parent.workflow.action_value = str(modal.value.value)
-        await interaction.edit_original_response(
-            embed=self.parent.cog.workflow_embed(self.parent.workflow), view=self
-        )
+        if interaction.message is not None:
+            await interaction.message.edit(
+                embed=self.parent.cog.workflow_embed(self.parent.workflow), view=self
+            )
 
     @ui.button(label="Name", style=ButtonStyle.secondary)
     async def name(self, interaction: Interaction, button: ui.Button) -> None:
@@ -351,9 +443,10 @@ class WorkflowTypeView(SetupView):
         await interaction.response.send_modal(modal)
         await modal.wait()
         self.parent.workflow.name = str(modal.value.value) or "My workflow"
-        await interaction.edit_original_response(
-            embed=self.parent.cog.workflow_embed(self.parent.workflow), view=self
-        )
+        if interaction.message is not None:
+            await interaction.message.edit(
+                embed=self.parent.cog.workflow_embed(self.parent.workflow), view=self
+            )
 
     @ui.button(label="Review", style=ButtonStyle.primary)
     async def review(self, interaction: Interaction, button: ui.Button) -> None:
@@ -538,8 +631,43 @@ class Setup(Cog, emoji="\N{GEAR}"):
     async def tier(self, guild_id: int) -> Tier:
         service = getattr(self.bot, "entitlements", None)
         if service is not None:
-            return await service.tier_for(guild_id)
+            try:
+                return await service.tier_for(guild_id)
+            except Exception:
+                return Tier.FREE
         return Tier.FREE
+
+    async def _db_count(self, sql: str, guild_id: int) -> int:
+        """Read a live guild count when storage is available."""
+
+        fetchval = getattr(getattr(self.bot, "db", None), "fetchval", None)
+        if not callable(fetchval):
+            return 0
+        try:
+            value = await fetchval(sql, guild_id)
+            return max(0, int(value or 0))
+        except Exception:
+            return 0
+
+    async def usage_counts(self, guild_id: int) -> dict[Limit, int]:
+        """Collect live counts for every plan-limited resource."""
+
+        try:
+            workflows = await self.repo.count_active(guild_id)
+        except Exception:
+            workflows = 0
+        counts = {Limit.WORKFLOWS_ACTIVE: workflows}
+        for limit, sql in _COUNT_QUERIES.items():
+            counts[limit] = await self._db_count(sql, guild_id)
+        try:
+            automod = await self.protection.automod(guild_id)
+            thresholds = automod.get("thresholds") or []
+            counts[Limit.AUTOMOD_THRESHOLDS] = (
+                len(thresholds) if isinstance(thresholds, list) else 0
+            )
+        except Exception:
+            counts[Limit.AUTOMOD_THRESHOLDS] = 0
+        return counts
 
     def prepare_workflow(self, definition: dict[str, Any]) -> dict[str, Any]:
         """Validate a workflow and reject content-dependent features."""
@@ -564,10 +692,12 @@ class Setup(Cog, emoji="\N{GEAR}"):
     async def safety_embed(self, guild_id: int) -> discord.Embed:
         automod = await self.protection.automod(guild_id)
         antialt = await self.protection.antialt(guild_id)
+        tier = await self.tier(guild_id)
         enabled = [
             name for name in ALL_MODULES if (automod.get(name) or {}).get("enabled")
         ]
         em = green_embed(title="Safety Configuration", timestamp=True)
+        em.description = f"**Plan:** {plan(tier).name}{_upgrade_hint(tier)}"
         em.add_field(
             name="AutoMod",
             value=f"Status: `{'enabled' if automod.get('enabled') else 'disabled'}`\n"
@@ -580,10 +710,22 @@ class Setup(Cog, emoji="\N{GEAR}"):
             f"Level: `{antialt.get('level', 1)}`",
             inline=False,
         )
-        if not self.bot.can_read_message_content:
+        thresholds = automod.get("thresholds") or []
+        em.add_field(
+            name="Warn thresholds",
+            value=_usage(
+                Limit.AUTOMOD_THRESHOLDS,
+                tier,
+                len(thresholds) if isinstance(thresholds, list) else 0,
+            ),
+            inline=True,
+        )
+        notice = _content_notice(self.bot)
+        if notice:
+            em.add_field(name="Unavailable / future", value=notice, inline=False)
             em.add_field(
-                name="Unsupported",
-                value=f"Message-content modules: `{', '.join(CONTENT_MODULES)}`.",
+                name="Future content modules",
+                value=f"Future: `{', '.join(sorted(CONTENT_MODULES))}`.",
                 inline=False,
             )
         return em
@@ -605,14 +747,30 @@ class Setup(Cog, emoji="\N{GEAR}"):
     async def workflow_status_embed(self, guild_id: int) -> discord.Embed:
         tier = await self.tier(guild_id)
         rows = await self.repo.list_all(guild_id)
+        counts = await self.usage_counts(guild_id)
         em = green_embed(title="Workflow Configuration", timestamp=True)
-        em.add_field(name="Tier", value=tier.name, inline=True)
+        em.description = f"**Plan:** {plan(tier).name}{_upgrade_hint(tier)}"
+        em.add_field(name="Tier", value=plan(tier).name, inline=True)
         em.add_field(name="Workflows", value=str(len(rows)), inline=True)
         em.add_field(
-            name="Message content",
-            value="supported" if self.bot.can_read_message_content else "not available",
+            name="Active workflows",
+            value=_usage(
+                Limit.WORKFLOWS_ACTIVE,
+                tier,
+                counts.get(Limit.WORKFLOWS_ACTIVE, 0),
+            ),
             inline=True,
         )
+        em.add_field(
+            name="Actions per workflow",
+            value=_cap(Limit.WORKFLOWS_ACTIONS, tier),
+            inline=True,
+        )
+        notice = _content_notice(self.bot)
+        if notice:
+            em.add_field(name="Content triggers", value=notice, inline=False)
+        else:
+            em.add_field(name="Message content", value="supported", inline=True)
         em.add_field(
             name="Advanced setup",
             value="Use `@Lucent workflow list` and related mention commands.",
@@ -651,7 +809,13 @@ class Setup(Cog, emoji="\N{GEAR}"):
         antialt = await self.protection.antialt(guild_id)
         rows = await self.repo.list_all(guild_id)
         panels = await self.tickets.list_panels(guild_id)
+        tier = await self.tier(guild_id)
+        counts = await self.usage_counts(guild_id)
         em.description = "Pick a configuration area from the menu below."
+        notice = _content_notice(self.bot)
+        if notice:
+            em.description += "\n" + notice
+        em.add_field(name="Plan", value=_plan_line(tier), inline=False)
         em.add_field(
             name="Safety",
             value=f"AutoMod: `{'on' if automod.get('enabled') else 'off'}`\n"
@@ -660,6 +824,9 @@ class Setup(Cog, emoji="\N{GEAR}"):
         )
         em.add_field(name="Workflows", value=str(len(rows)), inline=True)
         em.add_field(name="Ticket panels", value=str(len(panels)), inline=True)
+        em.add_field(
+            name="Usage & limits", value=_usage_lines(tier, counts), inline=False
+        )
         return em
 
     @app_commands.command(name="setup", description="Open the interactive setup hub")
@@ -675,7 +842,8 @@ class Setup(Cog, emoji="\N{GEAR}"):
                 ephemeral=True,
             )
             return
-        view = SetupHubView(self, interaction.guild.id, interaction.user.id)
+        tier = await self.tier(interaction.guild.id)
+        view = SetupHubView(self, interaction.guild.id, interaction.user.id, tier)
         await interaction.response.send_message(
             embed=view.embed(),
             view=view,
@@ -712,7 +880,8 @@ class Setup(Cog, emoji="\N{GEAR}"):
     async def setup_prefix(self, ctx: Context) -> None:
         """Open the same setup hub from a mention command."""
         assert ctx.guild is not None
-        view = SetupHubView(self, ctx.guild.id, ctx.author.id)
+        tier = await self.tier(ctx.guild.id)
+        view = SetupHubView(self, ctx.guild.id, ctx.author.id, tier)
         await ctx.send(embed=view.embed(), view=view)
 
     @commands.command(name="view_setup", hidden=True)

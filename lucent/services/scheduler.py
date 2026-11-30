@@ -33,25 +33,44 @@ class SchedulerService:
         self.db = getattr(bot, "db", None)
         self.moderation = ModerationService(self.db)
         self._running = False
+        self._users = 0
 
     def start(self) -> None:
-        """Start the reconciling loop; safe to call more than once."""
+        """Start the reconciling loop; safe to call more than once.
 
+        Multiple cogs share this service, so keep a user count: the loop runs
+        while at least one cog needs it.
+        """
+
+        self._users += 1
         task = getattr(self._due_loop, "_task", None)
-        if task is not None and not task.done():
-            if task.cancelled():
-                # A previous cog unload cancelled the handle; queue a fresh one.
-                self._due_loop.restart()
+        if task is None or task.done():
+            self._due_loop.start()
+            self._running = True
             return
-        self._due_loop.start()
-        self._running = True
+        if not self._due_loop.is_running():
+            return
+        if getattr(task, "cancelling", lambda: 0)():
+            # A previous cog unload cancelled the handle. Restart it once the
+            # cancellation has finished; Loop.start() cannot start a pending
+            # task, and Loop.restart() ignores an already-cancelled one.
+            task.add_done_callback(self._restart_if_needed)
+
+    def _restart_if_needed(self, _task: Any) -> None:
+        if self._users > 0 and not self._due_loop.is_running():
+            try:
+                self._due_loop.start()
+            except RuntimeError:
+                return
+            self._running = True
 
     def stop(self) -> None:
-        """Cancel the background handle. Pending rows survive for reconciliation."""
+        """Release one user. Pending rows survive for reconciliation."""
 
-        if self._due_loop.is_running():
+        self._users = max(0, self._users - 1)
+        if self._users == 0 and self._due_loop.is_running():
             self._due_loop.cancel()
-        self._running = False
+        self._running = self._users > 0 and self._due_loop.is_running()
 
     @tasks.loop(seconds=15)
     async def _due_loop(self) -> None:

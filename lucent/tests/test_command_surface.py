@@ -7,9 +7,11 @@ import asyncio
 import discord
 import pytest
 
+from cogs.safety import _build_automod_status_embed
 from cogs.setup import ACTIONS, CONDITIONS, TRIGGERS, WorkflowBuilder
 from core.bot import INITIAL_EXTENSIONS, Lucent
-from services.protection import CONTENT_MODULES
+from core.entitlements import Tier
+from services.protection import CONTENT_MODULES, METADATA_MODULES, ProtectionService
 from workflows import (
     WorkflowValidationError,
     validate_supported_workflow,
@@ -51,10 +53,11 @@ def test_application_tree_is_minimal() -> None:
         asyncio.run(bot.close())
 
 
-def test_message_content_intent_is_enabled() -> None:
+def test_message_content_intent_is_disabled() -> None:
     bot = Lucent()
     try:
-        assert bot.can_read_message_content is True
+        assert bot.can_read_message_content is False
+        assert bot.command_prefix is not None
     finally:
         asyncio.run(bot.close())
 
@@ -143,3 +146,41 @@ def test_setup_builder_rejects_non_numeric_values() -> None:
     builder.condition_value = "soon"
     with pytest.raises(WorkflowValidationError):
         builder.definition()
+
+
+def test_metadata_modules_are_separate_from_content_modules() -> None:
+    assert METADATA_MODULES.isdisjoint(CONTENT_MODULES)
+    assert {
+        "message_spam",
+        "mass_mentions",
+        "username_filter",
+        "default_avatar",
+        "join_rate",
+    } <= METADATA_MODULES
+    assert ProtectionService.required_tier("join_rate") is Tier.PRO
+    assert ProtectionService.required_tier("message_spam") is Tier.FREE
+    assert ProtectionService.required_tier("username_filter") is Tier.PLUS
+
+
+def test_automod_status_marks_content_modules_unavailable() -> None:
+    class _Guild:
+        name = "Test"
+        icon = None
+
+    em = _build_automod_status_embed(
+        discord.Embed(),
+        _Guild(),  # type: ignore[arg-type]
+        enabled=True,
+        module_config={"thresholds": []},
+        tier=Tier.FREE,
+        bot_yes="yes",
+        bot_no="no",
+        can_read_message_content=False,
+    )
+    text = "\n".join(field.value for field in em.fields)
+    for module in CONTENT_MODULES:
+        label = module.replace("_", " ").title()
+        assert f"{label} (unavailable)" in text
+    assert "Join Rate" in text
+    assert "Requires **Pro**" in text
+    assert "Requires **Plus**" in text

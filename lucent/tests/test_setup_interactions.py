@@ -3,10 +3,13 @@
 from __future__ import annotations
 
 import asyncio
+from types import SimpleNamespace
 
 import discord
+import pytest
 
-from cogs.setup import Setup, ViewSetupView
+import cogs.setup as setup_cog_module
+from cogs.setup import Setup, ViewSetupView, WorkflowTypeView
 
 
 class _Permissions:
@@ -88,3 +91,76 @@ def test_view_setup_refresh_defers_before_database_work() -> None:
     asyncio.run(ViewSetupView.refresh(view, _Interaction(log), None))  # type: ignore[arg-type]
 
     assert log == ["defer", "overview", "edit"]
+
+
+class _ModalResponse:
+    def __init__(self, log: list[str]) -> None:
+        self.log = log
+
+    async def send_modal(self, modal: object) -> None:
+        self.log.append("modal")
+
+
+class _BuilderMessage:
+    def __init__(self, log: list[str]) -> None:
+        self.log = log
+
+    async def edit(self, **kwargs: object) -> None:
+        self.log.append("edit")
+
+
+class _ModalInteraction:
+    """A component interaction answered with a modal has no original response."""
+
+    def __init__(self, log: list[str]) -> None:
+        self.log = log
+        self.response = _ModalResponse(log)
+        self.message = _BuilderMessage(log)
+
+
+def test_workflow_modals_refresh_the_builder_message(monkeypatch: pytest.MonkeyPatch) -> None:
+    class _FakeModal:
+        def __init__(self, title: str, label: str, default: str = "") -> None:
+            self.value = SimpleNamespace(value="updated")
+
+        async def wait(self) -> None:
+            return None
+
+    monkeypatch.setattr(setup_cog_module, "_ReasonModal", _FakeModal)
+    parent = SimpleNamespace(
+        user_id=1,
+        workflow=SimpleNamespace(
+            trigger="message_create",
+            condition="none",
+            condition_value="",
+            action="warn",
+            action_value="",
+            name="Draft",
+        ),
+        cog=SimpleNamespace(
+            workflow_embed=lambda workflow: discord.Embed(title="Workflow builder")
+        ),
+    )
+    view = WorkflowTypeView(parent)  # type: ignore[arg-type]
+    log: list[str] = []
+    interaction = _ModalInteraction(log)
+
+    async def scenario() -> None:
+        await WorkflowTypeView.name(view, interaction, None)  # type: ignore[arg-type]
+        await WorkflowTypeView.condition(
+            view,
+            interaction,  # type: ignore[arg-type]
+            SimpleNamespace(values=["account_age_lt"]),  # type: ignore[arg-type]
+        )
+        await WorkflowTypeView.action(
+            view,
+            interaction,  # type: ignore[arg-type]
+            SimpleNamespace(values=["warn"]),  # type: ignore[arg-type]
+        )
+
+    asyncio.run(scenario())
+
+    assert log == ["modal", "edit"] * 3
+    assert parent.workflow.name == "updated"
+    assert parent.workflow.condition_value == "updated"
+    assert parent.workflow.action_value == "updated"

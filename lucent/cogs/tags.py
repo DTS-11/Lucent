@@ -14,16 +14,13 @@ from discord.ext.commands import Context
 
 from core.bot import Lucent
 from core.cog import Cog
-from core.entitlements import Tier
+from core.entitlements import Limit, Tier, limit_for_tier, quota_message
 from utils.config import UPGRADE_URL
 from utils.embed import ctx_embed, green_embed, orange_embed, red_embed
 from utils.ui import Paginator
 
-TAG_LIMITS = {
-    Tier.FREE: 25,
-    Tier.BASIC: 50,
-    Tier.PRO: 250,
-}
+# Backwards-compatible view of the central quota table; do not hardcode values.
+TAG_LIMITS = {tier: limit_for_tier(Limit.TAGS_MAX, tier) or 0 for tier in Tier}
 
 
 def _rowcount(status: str) -> int:
@@ -180,19 +177,17 @@ class Tags(Cog, emoji=1268850578415681546):
                 else Tier.FREE
             )
 
-            limit = TAG_LIMITS[tier]
+            limit = limit_for_tier(Limit.TAGS_MAX, tier) or 0
             current_tags = await self.bot.db.fetchval(
                 "SELECT COUNT(*) FROM tags WHERE guild_id=$1", ctx.guild.id
             )
 
             if current_tags >= limit:
-                tier_name = tier.name.title()
                 return await ctx.send(
                     embed=red_embed(
                         description=(
-                            f"{self.bot.no} Tag limit reached! ({limit} tags).\n"
-                            f"Your current tier is **{tier_name}**. "
-                            f"[Upgrade]({UPGRADE_URL}) to unlock more tags."
+                            f"{self.bot.no} {quota_message(Limit.TAGS_MAX, tier)}\n"
+                            f"[Compare plans and upgrade]({UPGRADE_URL})."
                         )
                     )
                 )

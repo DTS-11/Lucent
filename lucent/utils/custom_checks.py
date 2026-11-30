@@ -1,17 +1,22 @@
 """Command checks for the Discord surface.
 
 All tier resolution goes through :class:`core.entitlements.EntitlementService`;
-no cog or utility keeps its own premium cache.
+no cog or utility keeps its own premium cache. Feature keys are defined once in
+``core.entitlements`` so command gates and UI copy stay in sync.
 """
 
 from __future__ import annotations
 
-import datetime
-
 from discord.ext import commands
 from discord.ext.commands import Context
 
-from core.entitlements import Tier
+from core.entitlements import (
+    EntitlementService,
+    Feature,
+    Tier,
+    feature_message,
+    minimum_tier,
+)
 from utils.config import UPGRADE_URL
 
 
@@ -19,10 +24,15 @@ class PremiumCheck(commands.CheckFailure):
     """Raised when a command requires a higher entitlement tier."""
 
 
-def premium(tier: Tier = Tier.BASIC):
-    """Require at least ``tier`` for the current guild."""
+def premium(tier: Tier | Feature = Tier.PLUS):
+    """Require at least ``tier`` for the current guild.
 
-    required = tier
+    A :class:`~core.entitlements.Feature` may be passed instead of a raw tier;
+    its minimum tier is looked up from the central feature table.
+    """
+
+    feature = tier if isinstance(tier, Feature) else None
+    required = minimum_tier(feature) if feature is not None else tier
 
     async def predicate(ctx: Context) -> bool:
         if ctx.guild is None:
@@ -39,36 +49,31 @@ def premium(tier: Tier = Tier.BASIC):
         if granted >= required:
             return True
 
-        raise PremiumCheck(
-            f"{ctx.bot.no} This is a **{required.name.title()}** feature. "
-            f"[Learn more]({UPGRADE_URL})."
+        message = (
+            feature_message(feature, granted)
+            if feature is not None
+            else f"This is a {required.label} feature."
         )
+        raise PremiumCheck(f"{ctx.bot.no} {message} [Upgrade]({UPGRADE_URL}).")
 
     return commands.check(predicate)
+
+
+def requires(feature: Feature):
+    """Require a named capability rather than a raw tier number."""
+    return premium(feature)
 
 
 async def is_premium_guild(pool, guild_id: int) -> bool:
     """Return whether a guild has any paid entitlement.
 
     Prefer the bot's entitlement service when available; this helper exists for
-    non-application code paths that only hold a database pool.
+    non-application code paths that only hold a database pool. Resolution is
+    delegated to the entitlement service so cancellation/period rules match.
     """
 
-    row = await pool.fetchrow(
-        "SELECT tier, status, current_period_end FROM subscriptions WHERE guild_id=$1",
-        guild_id,
-    )
-    if row is None or row["status"] != "active":
-        return False
-    period_end = row["current_period_end"]
-    if period_end is not None and period_end <= datetime.datetime.now(
-        datetime.timezone.utc
-    ):
-        return False
-    try:
-        return Tier(int(row["tier"])) >= Tier.BASIC
-    except ValueError:
-        return False
+    tier = await EntitlementService(pool).fetch_tier(guild_id)
+    return tier >= Tier.PLUS
 
 
 def clear_tier_cache(guild_id: int | None = None) -> None:

@@ -78,6 +78,15 @@ def test_third_migration_drops_the_compatibility_premium_view() -> None:
     assert "DROP VIEW IF EXISTS premium;" in sql
 
 
+def test_fourth_migration_accepts_polar_canceled_status() -> None:
+    sql = (MIGRATIONS_DIR / "0004_allow_canceled_status.sql").read_text(
+        encoding="utf-8"
+    )
+    assert "ALTER TABLE subscriptions DROP CONSTRAINT" in sql
+    assert "'canceled'" in sql
+    assert "'cancelled'" in sql
+
+
 def test_no_legacy_table_is_left_for_fresh_deployments() -> None:
     combined = "\n".join(
         path.read_text(encoding="utf-8") for _, _, path in _migration_files()

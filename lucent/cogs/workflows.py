@@ -18,6 +18,8 @@ from discord.ext.commands import Context
 
 from core.bot import Lucent
 from core.cog import Cog
+from core.entitlements import Limit, limit_for_tier, plan
+from utils.config import UPGRADE_URL
 from utils.embed import ctx_embed, green_embed, orange_embed, red_embed
 from workflows import (
     CURRENT_SCHEMA_VERSION,
@@ -178,7 +180,13 @@ class Workflows(Cog, emoji="\N{GEAR}"):
         tier = await self._tier(ctx.guild.id)
         rows = await self.repo.list_all(ctx.guild.id)
         em = await self._base_embed(ctx, title="Workflows")
-        em.description = f"**Tier:** {tier.name}\n\n"
+        active_cap = limit_for_tier(Limit.WORKFLOWS_ACTIVE, tier)
+        active_cap_text = "unlimited" if active_cap is None else str(active_cap)
+        em.description = (
+            f"**Plan:** {plan(tier).name} — "
+            f"{sum(1 for row in rows if row['enabled'])}/{active_cap_text} active, "
+            f"up to {limit_for_tier(Limit.WORKFLOWS_ACTIONS, tier)} actions each\n\n"
+        )
         if not rows:
             em.description += (
                 "No workflows yet. Use `@Lucent workflow templates` to add one."
@@ -232,25 +240,47 @@ class Workflows(Cog, emoji="\N{GEAR}"):
             return
         tier = await self._tier(ctx.guild.id)
         rows = await self.repo.list_all(ctx.guild.id)
+        active = sum(1 for row in rows if row["enabled"])
+        active_cap = limit_for_tier(Limit.WORKFLOWS_ACTIVE, tier)
+        action_cap = limit_for_tier(Limit.WORKFLOWS_ACTIONS, tier)
         em = green_embed(title="Workflow Support", timestamp=True)
-        em.add_field(name="Tier", value=tier.name, inline=True)
-        em.add_field(name="Workflows", value=str(len(rows)), inline=True)
+        em.add_field(name="Plan", value=plan(tier).name, inline=True)
         em.add_field(
-            name="Message content",
-            value="supported" if self.bot.can_read_message_content else "not available",
+            name="Active workflows",
+            value=f"{active} / {'unlimited' if active_cap is None else active_cap}",
             inline=True,
         )
         em.add_field(
-            name="Unsupported",
+            name="Actions per workflow",
+            value=f"up to {action_cap}",
+            inline=True,
+        )
+        em.add_field(
+            name="Message content",
+            value="supported" if self.bot.can_read_message_content else "unavailable",
+            inline=True,
+        )
+        em.add_field(
+            name="Unavailable features",
             value=(
                 "Text triggers (`message_create` with `contains_text`), "
                 "`contains_text`/`contains_link` conditions, `{content}` and "
-                "`from_message` actions."
+                "`from_message` actions need the Message Content intent and are "
+                "future features. Metadata workflows work on every plan."
                 if not self.bot.can_read_message_content
                 else "None"
             ),
             inline=False,
         )
+        if tier.next is not None:
+            em.add_field(
+                name="Upgrade",
+                value=(
+                    f"[{plan(tier.next).name} — ${plan(tier.next).price_usd}/month]"
+                    f"({UPGRADE_URL}) unlocks higher workflow limits."
+                ),
+                inline=False,
+            )
         await ctx.send(embed=em)
 
     @workflow.command(name="toggle")
@@ -468,7 +498,7 @@ class Workflows(Cog, emoji="\N{GEAR}"):
                 f"**Trigger:** `{created['trigger_type']}`\n"
                 f"**Conditions:** `{len(created['conditions'])}`\n"
                 f"**Actions:** `{len(created['actions'])}`\n\n"
-                f"Tier: **{tier.name}**\n"
+                f"Plan: **{plan(tier).name}**\n"
                 "Use `@Lucent workflow list` to manage it."
             ),
         )

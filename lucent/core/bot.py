@@ -72,7 +72,11 @@ class Lucent(commands.Bot):
             invites=True,
             members=True,
             messages=True,
-            message_content=True,
+            # Message Content is not available: mention commands, interactions
+            # and metadata-based protection work without it. Content scanners
+            # are surfaced as unavailable/future instead of silently matching
+            # against empty strings.
+            message_content=False,
             reactions=True,
             moderation=True,
             integrations=True,
@@ -175,7 +179,9 @@ class Lucent(commands.Bot):
         self.session = aiohttp.ClientSession()
 
         extensions = list(INITIAL_EXTENSIONS) + list(SUB_EXTENSIONS)
-        if os.getenv("ENABLE_JISHAKU", "0") == "1":
+        # jishaku is bundled with Lucent and loaded by default. Set
+        # ENABLE_JISHAKU=0 to opt out of the developer tooling.
+        if os.getenv("ENABLE_JISHAKU", "1") != "0":
             extensions.append("jishaku")
 
         success = fail = 0

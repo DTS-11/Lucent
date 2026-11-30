@@ -14,7 +14,14 @@ from discord.ext.commands import Context
 
 from core.bot import Lucent
 from core.cog import Cog
-from core.entitlements import Tier
+from core.entitlements import (
+    Feature,
+    Limit,
+    Tier,
+    limit_for_tier,
+    plan,
+    quota_message,
+)
 from utils.config import UPGRADE_URL
 from utils.custom_checks import premium
 from utils.embed import ctx_embed, green_embed, orange_embed, red_embed
@@ -26,10 +33,9 @@ from utils.ui import (
     refresh_menu,
 )
 
+# Backwards-compatible view of the central quota table; do not hardcode values.
 TIER_LIMITS: dict[Tier, int] = {
-    Tier.FREE: 3,
-    Tier.BASIC: 15,
-    Tier.PRO: 100,
+    tier: limit_for_tier(Limit.ROLEMENUS_MAX, tier) or 0 for tier in Tier
 }
 
 VALID_TYPES = {"button", "select"}
@@ -153,7 +159,7 @@ class RoleMenus(Cog, emoji=1268853457855709255):
             ctx,
             title="🎭  Role Menus",
             description=(
-                f"**{len(rows)}** / **{limit}** · {tier.name} tier\n"
+                f"**{len(rows)}** / **{limit}** · {plan(tier).name} tier\n"
                 f"📤 posted · 📝 draft\n\n" + "\n".join(lines)
             ),
         )
@@ -198,9 +204,8 @@ class RoleMenus(Cog, emoji=1268853457855709255):
             return await ctx.send(
                 embed=red_embed(
                     description=(
-                        f"{self.bot.no} **{tier.name}** tier limit reached "
-                        f"(**{limit}** menus).\n"
-                        f"[Upgrade to unlock more]({UPGRADE_URL})"
+                        f"{self.bot.no} {quota_message(Limit.ROLEMENUS_MAX, tier)}\n"
+                        f"[Compare plans and upgrade]({UPGRADE_URL})."
                     )
                 )
             )
@@ -470,11 +475,11 @@ class RoleMenus(Cog, emoji=1268853457855709255):
     @rolemenu.command(name="emoji")
     @commands.guild_only()
     @commands.has_permissions(manage_roles=True)
-    @premium(tier=Tier.BASIC)
+    @premium(Feature.ROLEMENUS_ADVANCED_CONFIGURATION)
     async def rm_emoji(
         self, ctx: Context, menu_id: int, role: discord.Role, emoji: str
     ):
-        """Set the emoji for a role in a menu. (Basic+)"""
+        """Set the emoji for a role in a menu. (Plus+)"""
 
         if not ctx.guild or not self.bot.db:
             return
@@ -502,11 +507,11 @@ class RoleMenus(Cog, emoji=1268853457855709255):
     @rolemenu.command(name="label")
     @commands.guild_only()
     @commands.has_permissions(manage_roles=True)
-    @premium(tier=Tier.BASIC)
+    @premium(Feature.ROLEMENUS_ADVANCED_CONFIGURATION)
     async def rm_label(
         self, ctx: Context, menu_id: int, role: discord.Role, *, label: str
     ):
-        """Set a custom label for a role in the menu. (Basic+)"""
+        """Set a custom label for a role in the menu. (Plus+)"""
 
         if not ctx.guild or not self.bot.db:
             return
@@ -534,11 +539,11 @@ class RoleMenus(Cog, emoji=1268853457855709255):
     @rolemenu.command(name="desc")
     @commands.guild_only()
     @commands.has_permissions(manage_roles=True)
-    @premium(tier=Tier.BASIC)
+    @premium(Feature.ROLEMENUS_ADVANCED_CONFIGURATION)
     async def rm_desc(
         self, ctx: Context, menu_id: int, role: discord.Role, *, description: str
     ):
-        """Set a per-role description (shown in dropdowns). (Basic+)"""
+        """Set a per-role description (shown in dropdowns). (Plus+)"""
 
         if not ctx.guild or not self.bot.db:
             return
@@ -600,9 +605,9 @@ class RoleMenus(Cog, emoji=1268853457855709255):
     @rolemenu.command(name="title")
     @commands.guild_only()
     @commands.has_permissions(manage_roles=True)
-    @premium(tier=Tier.BASIC)
+    @premium(Feature.ROLEMENUS_ADVANCED_CONFIGURATION)
     async def rm_title(self, ctx: Context, menu_id: int, *, title: str):
-        """Set the embed title for a menu. (Basic+)"""
+        """Set the embed title for a menu. (Plus+)"""
 
         if not ctx.guild or not self.bot.db:
             return
@@ -629,9 +634,9 @@ class RoleMenus(Cog, emoji=1268853457855709255):
     @rolemenu.command(name="description")
     @commands.guild_only()
     @commands.has_permissions(manage_roles=True)
-    @premium(tier=Tier.BASIC)
+    @premium(Feature.ROLEMENUS_ADVANCED_CONFIGURATION)
     async def rm_description(self, ctx: Context, menu_id: int, *, description: str):
-        """Set the embed description body for a menu. (Basic+)"""
+        """Set the embed description body for a menu. (Plus+)"""
 
         if not ctx.guild or not self.bot.db:
             return
@@ -658,7 +663,7 @@ class RoleMenus(Cog, emoji=1268853457855709255):
     @rolemenu.command(name="max")
     @commands.guild_only()
     @commands.has_permissions(manage_roles=True)
-    @premium(tier=Tier.PRO)
+    @premium(Feature.ROLEMENUS_SELECTION_LIMITS)
     async def rm_max(self, ctx: Context, menu_id: int, limit: int):
         """Set the max number of roles a user can pick from this menu. `0` to clear. (Pro)"""
 
@@ -697,7 +702,7 @@ class RoleMenus(Cog, emoji=1268853457855709255):
     @rolemenu.command(name="required")
     @commands.guild_only()
     @commands.has_permissions(manage_roles=True)
-    @premium(tier=Tier.PRO)
+    @premium(Feature.ROLEMENUS_SELECTION_LIMITS)
     async def rm_required(
         self, ctx: Context, menu_id: int, role: Optional[discord.Role] = None
     ):

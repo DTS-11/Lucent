@@ -21,7 +21,14 @@ from dataclasses import dataclass
 from typing import Any
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
-from core.entitlements import EntitlementService, Tier
+from core.entitlements import (
+    EntitlementService,
+    Limit,
+    Tier,
+    limit_for_tier,
+    quota_message,
+    tier_from_row,
+)
 
 logger = logging.getLogger("bot")
 
@@ -102,7 +109,8 @@ _MAX_SHORT = 100
 _MAX_TEXT = 2000
 _MAX_PATTERN = 200
 _MAX_DESCRIPTION = 4096
-_MAX_ACTIONS = 20
+# Absolute schema safety cap; also the Pro plan value in the entitlement table.
+_MAX_ACTIONS = limit_for_tier(Limit.WORKFLOWS_ACTIONS, Tier.PRO) or 20
 _MAX_CONDITIONS = 20
 _MAX_PAYLOAD_ENTRIES = 20
 
@@ -1047,13 +1055,16 @@ class WorkflowLimits:
 
 
 def limits_for_tier(tier: Tier) -> WorkflowLimits:
-    """Free: 5 active / 2 actions. Basic: 25 / 5. Pro: unlimited."""
+    """Resolve workflow quotas from the central entitlement table.
 
-    if tier >= Tier.PRO:
-        return WorkflowLimits(None, None)
-    if tier >= Tier.BASIC:
-        return WorkflowLimits(25, 5)
-    return WorkflowLimits(5, 2)
+    Pro has no plan-level workflow count cap, but still honours the absolute
+    schema safety cap of 20 actions per workflow.
+    """
+
+    return WorkflowLimits(
+        max_active=limit_for_tier(Limit.WORKFLOWS_ACTIVE, tier),
+        max_actions=limit_for_tier(Limit.WORKFLOWS_ACTIONS, tier),
+    )
 
 
 async def resolve_tier(
@@ -1086,14 +1097,10 @@ async def resolve_tier(
     if fetchrow is None:
         return Tier.FREE
     row = await fetchrow(
-        "SELECT tier, status FROM subscriptions WHERE guild_id=$1", guild_id
+        "SELECT tier, status, current_period_end FROM subscriptions WHERE guild_id=$1",
+        guild_id,
     )
-    if row is None or row["status"] != "active":
-        return Tier.FREE
-    try:
-        return Tier(int(row["tier"]))
-    except ValueError:
-        return Tier.FREE
+    return tier_from_row(row)
 
 
 async def get_guild_tier(source: Any, guild_id: int) -> Tier:
@@ -1156,8 +1163,8 @@ async def enforce_tier_limits(
 
     if limits.max_actions is not None and len(actions) > limits.max_actions:
         raise WorkflowValidationError(
-            f"The {resolved.name} tier allows at most {limits.max_actions} actions per "
-            f"workflow (got {len(actions)}). Upgrade with `@Lucent premium`.",
+            quota_message(Limit.WORKFLOWS_ACTIONS, resolved, used=len(actions))
+            + " Disable an action or upgrade with `@Lucent premium`.",
             field="actions",
         )
 
@@ -1165,9 +1172,9 @@ async def enforce_tier_limits(
         used = await count_active_workflows(source, guild_id, exclude_id=workflow_id)
         if used >= limits.max_active:
             raise WorkflowValidationError(
-                f"The {resolved.name} tier allows at most {limits.max_active} active "
-                f"workflows (already have {used}). Disable or delete one first, "
-                "or upgrade with `@Lucent premium`.",
+                quota_message(Limit.WORKFLOWS_ACTIVE, resolved, used=used)
+                + " Disable or delete a workflow first, or upgrade with "
+                "`@Lucent premium`.",
                 field="enabled",
             )
 

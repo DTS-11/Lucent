@@ -22,7 +22,7 @@ from discord.ext.commands import Context
 
 from core.bot import Lucent
 from core.cog import Cog
-from core.entitlements import Tier
+from core.entitlements import Limit, Tier, limit_for_tier, plan
 from services import get_moderation
 from utils.config import (
     ADMIN_INVITE,
@@ -31,16 +31,118 @@ from utils.config import (
     SUPPORT_SERVER,
     UPGRADE_URL,
 )
-from utils.embed import ctx_embed, green_embed, orange_embed, red_embed
+from utils.embed import (
+    ctx_embed,
+    golden_embed,
+    green_embed,
+    orange_embed,
+    red_embed,
+)
 
 _TZ_NAMES: list[str] | None = None
 HelpCommand = Any
 PAGE_SIZE = 6
 
+_LIMIT_LABELS: dict[Limit, str] = {
+    Limit.WORKFLOWS_ACTIVE: "active workflows",
+    Limit.WORKFLOWS_ACTIONS: "actions/workflow",
+    Limit.TAGS_MAX: "tags",
+    Limit.ROLEMENUS_MAX: "role menus",
+    Limit.AUTOMOD_THRESHOLDS: "warn thresholds",
+}
+_PLAN_HIGHLIGHTS: dict[Tier, str] = {
+    Tier.FREE: "Core moderation, tickets and basic workflows.",
+    Tier.PLUS: "Automation, advanced configuration and unlimited warn thresholds.",
+    Tier.PRO: "Full toolkit: advanced workflows, protection and analytics.",
+}
+
+
+def _plan_price(tier: Tier) -> str:
+    """Return the retail price for a tier from the central plan metadata."""
+    price = plan(tier).price_usd
+    return "$0" if price == 0 else f"${price}/month"
+
+
+def _plan_names() -> str:
+    return ", ".join(f"{plan(tier).name} (${plan(tier).price_usd})" for tier in Tier)
+
+
+def _limit_text(limit: Limit, tier: Tier) -> str:
+    value = limit_for_tier(limit, tier)
+    return "Unlimited" if value is None else str(value)
+
+
+def _plan_overview() -> str:
+    """Short, tier-by-tier summary used by help and premium embeds."""
+    return "\n".join(
+        f"**{plan(tier).name}** ({_plan_price(tier)}) \u2014 {plan(tier).tagline} "
+        f"{_PLAN_HIGHLIGHTS[tier]}"
+        for tier in Tier
+    )
+
+
+def _limits_overview(tier: Tier) -> str:
+    parts: list[str] = []
+    for limit, label in _LIMIT_LABELS.items():
+        value = limit_for_tier(limit, tier)
+        if value == 1 and label.endswith("s"):
+            label = label[:-1]
+        parts.append(f"{_limit_text(limit, tier)} {label}")
+    return " \u00b7 ".join(parts)
+
+
+def _plan_comparison() -> str:
+    return "\n".join(
+        f"**{plan(tier).name}** ({_plan_price(tier)}) \u2014 {plan(tier).tagline}\n"
+        f"`{_limits_overview(tier)}`"
+        for tier in Tier
+    )
+
+
+def _row_value(row: Any, key: str) -> Any:
+    try:
+        return row[key]
+    except (KeyError, IndexError, TypeError):
+        return None
+
+
+def _row_int(row: Any, key: str) -> int:
+    """Read a nonnegative count from a mapping-like database row."""
+    try:
+        return max(0, int(_row_value(row, key) or 0))
+    except (TypeError, ValueError):
+        return 0
+
+
+def _row_datetime(value: Any) -> datetime.datetime | None:
+    if not isinstance(value, datetime.datetime):
+        return None
+    if value.tzinfo is None:
+        return value.replace(tzinfo=datetime.timezone.utc)
+    return value
+
+
+def _relative_timestamp(value: Any) -> str | None:
+    parsed = _row_datetime(value)
+    return f"<t:{int(parsed.timestamp())}:R>" if parsed is not None else None
+
+
+_PREMIUM_HELP = (
+    "Show this server's tier, billing and usage; compare "
+    + _plan_names()
+    + ". Free: core moderation, tickets and basic workflows. Plus: automation "
+    "and advanced config. Pro: the full toolkit."
+)
+
 _CATEGORY_DESCRIPTIONS: dict[str, str] = {
     "Moderation Actions": "Bans, kicks, timeouts, warnings and message controls",
     "Server Management": "Roles, channels, visibility, logs and insights",
-    "Information": "Help, status, premium and general bot utilities",
+    "Information": (
+        f"Help, status, premium and plans: {_plan_names()}. Free covers core "
+        "moderation, tickets and basic workflows; Plus adds automation and "
+        "advanced config; Pro unlocks the full toolkit. Message Content "
+        "dependent features are unavailable/future (no intent)."
+    ),
     "Automation": "Workflows, automod and anti-alt configuration",
     "Community": "Tags, templates, tickets and role menus",
     "Quick Actions": "Right-click moderation shortcuts",
@@ -289,11 +391,12 @@ def _make_entry(
             usage = f"{label} {signature}".strip()
         example = usage
     emoji = _command_emoji(app, bot)
+    description_limit = 260 if path.casefold() == "premium" else 70
     return HelpEntry(
         path=path,
         category=category,
         label=label,
-        description=_short_description(command),
+        description=_short_description(command, description_limit),
         usage=usage.strip()[:300],
         example=example.strip()[:300],
         command=command,
@@ -351,7 +454,9 @@ def _build_entries(bot: Lucent) -> dict[str, list[HelpEntry]]:
             continue
         seen.add(path.casefold())
         first = path.split(" ", 1)[0]
-        if first in _MOD_ACTIONS:
+        if first == "premium":
+            category = "Information"
+        elif first in _MOD_ACTIONS:
             category = "Moderation Actions"
         elif first in {
             "logs",
@@ -360,7 +465,6 @@ def _build_entries(bot: Lucent) -> dict[str, list[HelpEntry]]:
             "role",
             "slowmode",
             "timezone",
-            "premium",
             "invite",
         }:
             category = "Server Management"
@@ -439,6 +543,11 @@ async def _home_help_embed(
         "`<>` required  •  `[]` optional\n\n"
         f"[Invite]({REG_INVITE}) \u2022 [Support]({SUPPORT_SERVER}) \u2022 "
         f"[Source]({REPO_LINK})"
+    )
+    embed.add_field(
+        name="Plans",
+        value=f"{_plan_overview()}\n[Compare plans & upgrade]({UPGRADE_URL})",
+        inline=False,
     )
     for category, entries in categories.items():
         label = f"{_emoji_text(emojis.get(category))} {category}".strip()
@@ -1018,52 +1127,144 @@ class Help(Cog, emoji="\N{GEAR}"):
 
     @commands.hybrid_command(
         name="premium",
-        help="Show this server's tier, billing status and workflow limits.",
+        help=_PREMIUM_HELP,
         with_app_command=False,
     )
     async def premium(self, ctx: Context) -> None:
-        """Show the server's current entitlement tier and billing status."""
+        """Show the server's tier, billing status, usage and plan comparison."""
         if ctx.guild is None:
             await ctx.send(
-                embed=orange_embed(description="Premium status is server-only.")
+                embed=orange_embed(description="Plans and billing are server-only.")
             )
             return
 
         tier = await self._tier(ctx.guild.id)
+        details = plan(tier)
+        next_tier = tier.next
+        paid = tier >= Tier.PLUS
         row = None
+        usage = None
         if self.bot.db is not None:
             row = await self.bot.db.fetchrow(
                 "SELECT tier, status, current_period_end, cancel_at_period_end "
                 "FROM subscriptions WHERE guild_id=$1",
                 ctx.guild.id,
             )
+            try:
+                usage = await self.bot.db.fetchrow(
+                    "SELECT "
+                    "(SELECT COUNT(*) FROM workflows "
+                    " WHERE guild_id=$1 AND enabled=TRUE) AS workflows_active, "
+                    "(SELECT COALESCE(MAX(jsonb_array_length(actions)), 0) "
+                    " FROM workflows WHERE guild_id=$1 AND enabled=TRUE) AS max_actions, "
+                    "(SELECT COUNT(*) FROM tags WHERE guild_id=$1) AS tags, "
+                    "(SELECT COUNT(*) FROM role_menus WHERE guild_id=$1) AS role_menus, "
+                    "(SELECT COALESCE(jsonb_array_length(automod->'thresholds'), 0) "
+                    " FROM automation_config WHERE guild_id=$1) AS thresholds",
+                    ctx.guild.id,
+                )
+            except Exception:
+                # Usage counts are informational; entitlements come from the service.
+                usage = None
 
-        active = tier >= Tier.BASIC
         em = (
-            green_embed(title="Premium Status")
-            if active
-            else red_embed(title="Premium Status")
+            golden_embed(title="Plans & Entitlement", timestamp=True)
+            if paid
+            else await ctx_embed(ctx, title="Plans & Entitlement", timestamp=True)
         )
         em.description = (
-            f"**Tier:** {tier.name}\n"
-            f"**Billing:** {row['status'] if row else 'none'}\n"
-            f"**Renews:** <t:{int(row['current_period_end'].timestamp())}:R>"
-            if row and row["current_period_end"]
-            else (
-                f"**Tier:** {tier.name}\n"
-                f"**Billing:** {row['status'] if row else 'none'}"
-            )
+            f"**Current tier:** {details.name} ({_plan_price(tier)})\n"
+            f"{details.tagline} {_PLAN_HIGHLIGHTS[tier]}"
         )
-        if row and row["cancel_at_period_end"]:
-            em.description += "\n**Cancels:** at the end of the current period."
-        if not active:
-            em.description += (
-                "\n\nFree tier: 5 active workflows, 2 actions per workflow. "
-                f"[Upgrade]({UPGRADE_URL})"
-            )
+
+        status = str(_row_value(row, "status") or "none")
+        raw_cancel = _row_value(row, "cancel_at_period_end")
+        cancelling = raw_cancel is True or str(raw_cancel).casefold() in {
+            "true",
+            "t",
+            "1",
+            "yes",
+        }
+        period = _row_datetime(_row_value(row, "current_period_end"))
+        period_text = _relative_timestamp(period)
+        ended = period is not None and period <= datetime.datetime.now(
+            datetime.timezone.utc
+        )
+        billing = [f"**Status:** `{status}`"]
+        if status.casefold() in {"cancelled", "canceled"} or cancelling:
+            if paid and period_text is not None and not ended:
+                billing.append(
+                    "**Cancellation:** scheduled. "
+                    f"{details.name} access stays active until the end of the "
+                    f"current period ({period_text})."
+                )
+            elif ended and period_text is not None:
+                billing.append(
+                    f"**Cancellation:** took effect at period end ({period_text}); "
+                    "Free plan applies."
+                )
+            else:
+                billing.append("**Cancellation:** scheduled; no period end is on file.")
+        elif ended and period_text is not None:
+            billing.append(f"**Period:** ended {period_text}; Free plan applies.")
+        elif period_text is not None:
+            billing.append(f"**Renews:** {period_text}")
+        else:
+            billing.append("**Renewal:** no billing period on file.")
+        if row is None:
+            billing.append("No subscription record \u2014 the Free plan applies.")
+        em.add_field(name="Billing", value="\n".join(billing), inline=False)
+
+        usage_rows: list[tuple[str, int, Limit]] = [
+            (
+                "Active workflows",
+                _row_int(usage, "workflows_active"),
+                Limit.WORKFLOWS_ACTIVE,
+            ),
+            (
+                "Actions per workflow (highest configured)",
+                _row_int(usage, "max_actions"),
+                Limit.WORKFLOWS_ACTIONS,
+            ),
+            ("Tags", _row_int(usage, "tags"), Limit.TAGS_MAX),
+            ("Role menus", _row_int(usage, "role_menus"), Limit.ROLEMENUS_MAX),
+            (
+                "Warn thresholds",
+                _row_int(usage, "thresholds"),
+                Limit.AUTOMOD_THRESHOLDS,
+            ),
+        ]
+        em.add_field(
+            name="Usage & limits",
+            value="\n".join(
+                f"**{label}:** `{used}` / {_limit_text(limit, tier)}"
+                for label, used, limit in usage_rows
+            ),
+            inline=False,
+        )
+
+        comparison = _plan_comparison()
+        if next_tier is None and UPGRADE_URL:
+            comparison += f"\n[Compare plans]({UPGRADE_URL})"
+        em.add_field(name="Plan comparison", value=comparison, inline=False)
+        em.set_footer(
+            text="Cancelled paid plans keep their entitlement until current_period_end."
+        )
         if self.bot.user:
             em.set_thumbnail(url=self.bot.user.display_avatar.url)
-        await ctx.send(embed=em)
+
+        if next_tier is not None and UPGRADE_URL:
+            view = ui.View(timeout=None)
+            view.add_item(
+                ui.Button(
+                    label=f"Upgrade to {plan(next_tier).name}",
+                    emoji="\N{SPARKLES}",
+                    url=UPGRADE_URL,
+                )
+            )
+            await ctx.send(embed=em, view=view)
+        else:
+            await ctx.send(embed=em)
 
     @commands.hybrid_command(
         name="invite", help="Add Lucent to a server.", with_app_command=False

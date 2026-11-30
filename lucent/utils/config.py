@@ -12,9 +12,13 @@ from dotenv import load_dotenv
 load_dotenv()
 
 # TOKENS
-TOKEN = os.getenv("TOKEN")
-TEST_BOT = os.getenv("TEST_BOT")
-PG_URL = os.getenv("PG_URL")
+TOKEN = os.getenv("TOKEN")  # production bot token
+TEST_BOT = os.getenv("TEST_BOT")  # test bot token; takes precedence when set
+
+# Setting TEST_BOT runs the test bot and points it at the test database.
+# Otherwise the production token/database pair is used.
+ACTIVE_TOKEN = TEST_BOT or TOKEN
+PG_URL = os.getenv("TEST_PG_URL") if TEST_BOT else os.getenv("PG_URL")
 
 # CHANNELS
 LOGS_CHANNEL = 980151632199299092

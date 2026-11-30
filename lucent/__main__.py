@@ -6,8 +6,8 @@ configured Discord token.
 
 from core.bot import Lucent
 from core.logging import configure_logging
-from utils.config import TOKEN
+from utils.config import ACTIVE_TOKEN
 
 if __name__ == "__main__":
     configure_logging()
-    Lucent().run(TOKEN)  # type: ignore[call-arg]
+    Lucent().run(ACTIVE_TOKEN)  # type: ignore[call-arg]

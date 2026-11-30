@@ -54,17 +54,38 @@
 
 ## • Plans
 
-- 🆓 **Free** — 5 active workflows, up to 2 actions per workflow.
-- 💠 **Basic** — 25 active workflows, up to 5 actions per workflow.
-- 🚀 **Pro** — unlimited workflows and access to Pro-gated features.
+| | 🆓 Free `$0` | 💠 Plus `$7/month` | 🚀 Pro `$15/month` |
+|---|---|---|---|
+| Stored tier | `0` | `1` | `2` |
+| Active workflows | 5 | 25 | Unlimited |
+| Actions per workflow | 2 | 5 | 20 (absolute schema cap) |
+| Tags | 25 | 50 | 250 |
+| Role menus | 3 | 15 | 100 |
+| Core moderation, warnings/cases, free-supported protection | ✅ | ✅ | ✅ |
+| Core tickets/logging | ✅ | ✅ | ✅ |
+| `setup` / `view_setup`, `help`, mention commands, context menus | ✅ | ✅ | ✅ |
+| Advanced conditions/actions/config | — | ✅ | ✅ |
+| Advanced AutoMod/protection modules & overrides | — | ✅ | ✅ |
+| Unlimited warn thresholds, bulk warning clear | — | ✅ | ✅ |
+| Advanced ticket/config options | — | ✅ | ✅ |
+| Tempban, advanced role actions | — | — | ✅ |
+| Full protection/lockdown config | — | — | ✅ |
+| Insights/analytics (`@Lucent insights`) | — | — | ✅ |
+| Highest configuration and workflow limits | — | — | ✅ |
 
-Use `@Lucent premium` to check the tier enabled for your server.
+Workflow execution logs/history are not shipped yet; they are reserved for the Pro tier when implemented. Content-dependent scanners and workflow features are unavailable on every tier until Message Content Intent access exists; see below.
 
-## • Discord permission note
+Use `@Lucent premium` to check the tier enabled for your server. Upgrade at [lucentbot.app/premium](https://lucentbot.app/premium).
 
-- 🔓 Lucent requests the privileged Message Content intent for text-based protection and workflows.
-- ✅ Enable it for the application in the Discord Developer Portal.
-- ⚠️ Without the portal toggle, the bot cannot connect; text-scanning AutoMod and content workflows need it.
+Entitlements are database-driven from the subscription record; no Polar product IDs or webhook IDs are stored in code. In Polar, rename the paid products/prices to **Plus — $7/month** and **Pro — $15/month**. Keep the stored tier values `0`/`1`/`2`: the former Basic plan was tier `1` and maps directly to Plus (tier `1`) with no database migration. See [POLAR.md](POLAR.md) for the full billing-side checklist.
+
+## • Message Content Intent
+
+- ⛔ Lucent does not have Discord's privileged Message Content Intent.
+- 🚫 Content-dependent AutoMod scanners (`banned_words`, `all_caps`, `invites`, `emoji_spam`, `zalgo_text`, `scam_links`, `newline_spam`, `repeated_chars`) are unavailable/future.
+- 🚫 Content workflow features are unavailable/future: `message_create` text matching, `contains_text`/`contains_link`, `{content}` placeholders, and `send_embed.from_message`.
+- ✅ Metadata-based modules still work: `message_spam`, `mass_mentions`, `username_filter`, `default_avatar`, and `join_rate`.
+- ✅ Mention commands (`@Lucent ...`) and interactions work without the intent.
 
 ## • Run locally
 
@@ -80,6 +101,8 @@ Use `@Lucent premium` to check the tier enabled for your server.
 - 🔐 Copy `.env.example` to `.env` and add your bot token and database URL.
 - ▶️ Start Lucent from `lucent/` with `uv run python __main__.py`.
 - 🧑‍💻 See [CONTRIBUTING.md](./CONTRIBUTING.md) for development notes.
+- 🛠️ The owner-only `jishaku` tooling is installed and loaded by default; set `ENABLE_JISHAKU=0` in `.env` to disable it.
+- 🧪 Set `TEST_BOT` to a second bot token to run in test mode; that automatically uses `TEST_PG_URL` instead of `PG_URL`. With `TEST_BOT` unset, `TOKEN` and `PG_URL` are used.
 
 ## • Links
 

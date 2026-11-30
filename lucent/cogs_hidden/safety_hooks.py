@@ -338,6 +338,13 @@ class AutoModConfig(Cog):
             return bool(value.get("enabled", False))
         return False
 
+    async def _module_allowed(self, guild_id: int, module: str) -> bool:
+        """Ignore stale configuration for modules above the guild's plan."""
+
+        return await self.protection.tier_for(guild_id) >= self.protection.required_tier(
+            module
+        )
+
     @staticmethod
     def _mod_cfg(cfg: dict[str, Any], module: str) -> dict[str, Any]:
         value = cfg.get(module, {})
@@ -555,7 +562,9 @@ class AutoModConfig(Cog):
         }
         content_enabled = bool(getattr(self.bot, "can_read_message_content", False))
         for module, settings in await self.protection.detect_rules(
-            msg.guild.id, msg.channel.id
+            msg.guild.id,
+            msg.channel.id,
+            can_read_message_content=content_enabled,
         ):
             if module in CONTENT_MODULES and not content_enabled:
                 continue
@@ -563,6 +572,8 @@ class AutoModConfig(Cog):
             if handler is None:
                 continue
             if module in CONTENT_MODULES and not getattr(msg, "content", ""):
+                continue
+            if not await self._module_allowed(msg.guild.id, module):
                 continue
             if await handler(msg, settings):
                 await self._issue_automod_warn(msg, module)
@@ -573,6 +584,7 @@ class AutoModConfig(Cog):
 
         if not msg.guild:
             return
+        content_enabled = bool(getattr(self.bot, "can_read_message_content", False))
         reason = f"AutoMod: {module.replace('_', ' ').title()}"
         await self.moderation.record_automod(
             msg.guild.id,
@@ -586,11 +598,18 @@ class AutoModConfig(Cog):
             msg.author.id,
             decay_days=await self.protection.warn_decay_days(msg.guild.id),
         )
-        preview = msg.content[:300] + "…" if len(msg.content) > 300 else msg.content
+        if content_enabled:
+            text = getattr(msg, "content", "") or ""
+            preview = text[:300] + "…" if len(text) > 300 else text
+            preview = discord.utils.escape_markdown(preview)
+            alert_message = text
+        else:
+            preview = "_unavailable without the Message Content intent_"
+            alert_message = ""
         await self._log(
             msg.guild.id,
             title="AutoMod Triggered",
-            description=f"**Message:**\n{discord.utils.escape_markdown(preview)}",
+            description=f"**Message:**\n{preview}",
             color=0xFAA61A,
             member=msg.author,  # type: ignore[arg-type]
             fields=[
@@ -608,7 +627,7 @@ class AutoModConfig(Cog):
                 "user_id": msg.author.id,
                 "action": "warn",
                 "channel_id": msg.channel.id,
-                "message": msg.content,
+                "message": alert_message,
             },
         )
         await self.check_warn_threshold(
@@ -786,6 +805,8 @@ class AutoModConfig(Cog):
     ) -> None:
         if not self._mod_enabled(cfg, "username_filter"):
             return
+        if not await self._module_allowed(member.guild.id, "username_filter"):
+            return
         settings = cfg.get("username_filter") or {}
         name = (member.display_name or member.name).lower()
 
@@ -855,6 +876,8 @@ class AutoModConfig(Cog):
         self, member: discord.Member, cfg: dict[str, Any]
     ) -> None:
         if not self._mod_enabled(cfg, "default_avatar"):
+            return
+        if not await self._module_allowed(member.guild.id, "default_avatar"):
             return
         if member.avatar is not None:
             return
@@ -926,6 +949,8 @@ class AutoModConfig(Cog):
         if not self._mod_enabled(cfg, "join_rate"):
             return
         guild_id = member.guild.id
+        if not await self._module_allowed(guild_id, "join_rate"):
+            return
         if self._raid_locked.get(guild_id):
             return
 

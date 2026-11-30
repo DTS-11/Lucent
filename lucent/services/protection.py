@@ -12,7 +12,12 @@ import json
 from copy import deepcopy
 from typing import Any, Callable
 
-from core.entitlements import EntitlementService, Tier
+from core.entitlements import (
+    EntitlementService,
+    Feature,
+    Tier,
+    minimum_tier,
+)
 
 FREE_MODULES = (
     "banned_words",
@@ -23,15 +28,23 @@ FREE_MODULES = (
     "emoji_spam",
     "zalgo_text",
 )
-BASIC_MODULES = (
+PLUS_MODULES = (
     "newline_spam",
     "repeated_chars",
     "scam_links",
     "username_filter",
     "default_avatar",
-    "join_rate",
 )
-ALL_MODULES = FREE_MODULES + BASIC_MODULES
+# Raid detection drives a server-wide lockdown, so it belongs to the full
+# protection toolkit rather than the growing-server plan.
+PRO_MODULES = ("join_rate",)
+ALL_MODULES = FREE_MODULES + PLUS_MODULES + PRO_MODULES
+
+# Metadata-based modules work without the Message Content privileged intent.
+# CONTENT_MODULES below are future capabilities while the intent is unavailable.
+METADATA_MODULES = frozenset(
+    {"message_spam", "mass_mentions", "username_filter", "default_avatar", "join_rate"}
+)
 
 CONTENT_MODULES = frozenset(
     {
@@ -49,24 +62,25 @@ CONTENT_MODULES = frozenset(
 PRO_ACTIONS = frozenset({"tempban", "role_add", "role_remove"})
 PRO_SETTINGS = frozenset({"lockdown_minutes"})
 MODULE_TIERS: dict[str, Tier] = {
-    **{module: Tier.FREE for module in FREE_MODULES},
-    **{module: Tier.BASIC for module in BASIC_MODULES},
+    **{module: minimum_tier(Feature.PROTECTION_CORE) for module in FREE_MODULES},
+    **{module: minimum_tier(Feature.AUTOMOD_MODULES) for module in PLUS_MODULES},
+    **{module: minimum_tier(Feature.PROTECTION_LOCKDOWN) for module in PRO_MODULES},
 }
 
 MODULE_DESCRIPTIONS = {
-    "banned_words": "Delete messages containing blacklisted words",
-    "all_caps": "Delete messages exceeding the caps % threshold",
+    "banned_words": "Future: blacklisted-word scan (needs Message Content)",
+    "all_caps": "Future: caps-ratio scan (needs Message Content)",
     "message_spam": "Purge rapid repeated messages from one user",
-    "invites": "Delete external Discord invite links",
+    "invites": "Future: invite-link scan (needs Message Content)",
     "mass_mentions": "Delete messages with excessive @mentions",
-    "emoji_spam": "Delete messages with too many emojis",
-    "zalgo_text": "Delete zalgo / corrupted unicode text",
-    "newline_spam": "Delete messages with excessive line breaks  [Basic]",
-    "repeated_chars": "Delete messages with repeated character runs  [Basic]",
-    "scam_links": "Delete known phishing/scam domains  [Basic]",
-    "username_filter": "Kick members with banned words or staff impersonation  [Basic]",
-    "default_avatar": "Act on members who join with no avatar  [Basic]",
-    "join_rate": "Detect mass joins and trigger auto-lockdown  [Basic]",
+    "emoji_spam": "Future: emoji-count scan (needs Message Content)",
+    "zalgo_text": "Future: zalgo-text scan (needs Message Content)",
+    "newline_spam": "Future: line-break scan (needs Message Content)  [Plus]",
+    "repeated_chars": "Future: repeated-character scan (needs Message Content)  [Plus]",
+    "scam_links": "Future: phishing-domain scan (needs Message Content)  [Plus]",
+    "username_filter": "Kick members with banned names or staff impersonation  [Plus]",
+    "default_avatar": "Act on members who join with no avatar  [Plus]",
+    "join_rate": "Detect mass joins and trigger auto-lockdown  [Pro]",
 }
 
 DEFAULT_MODULE_SETTINGS: dict[str, dict[str, Any]] = {
@@ -253,21 +267,13 @@ class ProtectionService:
             return await self.entitlements.tier_for(guild_id)
         if self.db is None:
             return Tier.FREE
-        row = await self.db.fetchrow(
-            "SELECT tier, status FROM subscriptions WHERE guild_id=$1", guild_id
-        )
-        if row is None or row["status"] != "active":
-            return Tier.FREE
-        try:
-            return Tier(int(row["tier"]))
-        except ValueError:
-            return Tier.FREE
+        return await EntitlementService(self.db).fetch_tier(guild_id)
 
     @staticmethod
     def required_tier(module: str, setting: str | None = None) -> Tier:
         if setting in PRO_SETTINGS:
-            return Tier.PRO
-        return MODULE_TIERS.get(module, Tier.BASIC)
+            return minimum_tier(Feature.PROTECTION_LOCKDOWN)
+        return MODULE_TIERS.get(module, minimum_tier(Feature.AUTOMOD_MODULES))
 
     async def get(self, guild_id: int, section: str = "automod") -> dict[str, Any]:
         if section not in _SECTION_COLUMNS:
@@ -378,15 +384,25 @@ class ProtectionService:
         return is_module_enabled(await self.automod(guild_id), module, channel_id)
 
     async def detect_rules(
-        self, guild_id: int, channel_id: int | None = None
+        self,
+        guild_id: int,
+        channel_id: int | None = None,
+        *,
+        can_read_message_content: bool = True,
     ) -> list[tuple[str, dict[str, Any]]]:
-        """Return the active detection rules and their resolved settings."""
+        """Return the active detection rules and their resolved settings.
+
+        Content scanners are omitted when the Message Content intent is
+        unavailable so stale persisted config is never treated as active.
+        """
 
         config = await self.automod(guild_id)
         if not config.get("enabled"):
             return []
         rules: list[tuple[str, dict[str, Any]]] = []
         for module in ALL_MODULES:
+            if module in CONTENT_MODULES and not can_read_message_content:
+                continue
             if not is_module_enabled(config, module, channel_id):
                 continue
             settings = deepcopy(module_defaults(module))

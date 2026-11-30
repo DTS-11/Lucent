@@ -98,6 +98,11 @@ class GuildLogs(Cog):
         if before.author.bot:
             return
 
+        # Without Message Content, edited messages look identical and no useful
+        # before/after text can be logged.
+        if not getattr(self.bot, "can_read_message_content", False):
+            return
+
         if before.content == after.content:
             return
 
@@ -141,7 +146,11 @@ class GuildLogs(Cog):
                 )
                 description_parts.append(f"**Attachments:**\n{attachment_lines}")
             if not description_parts:
-                description_parts.append("*No content*")
+                description_parts.append(
+                    "*Unavailable without the Message Content intent*"
+                    if not getattr(self.bot, "can_read_message_content", False)
+                    else "*No content*"
+                )
 
             em = red_embed(
                 title=f"Message Deleted in #{msg.channel}",
@@ -1200,14 +1209,16 @@ class GuildLogs(Cog):
                 title="Automod Action Taken",
                 timestamp=True,
             )
+            content_available = getattr(self.bot, "can_read_message_content", False)
+            unavailable = "_unavailable without Message Content_"
             em.description = f"""
         **Action:** {execution.action}
         **Rule Trigger Type:** {execution.rule_trigger_type}
         **User:** {execution.member} ({execution.user_id})
         **Channel:** {execution.channel} ({execution.channel_id})
-        **Message Content:** {execution.content}
-        **Matched Keyword:** {execution.matched_keyword}
-        **Matched Content:** {execution.matched_content}
+        **Message Content:** {execution.content if content_available else unavailable}
+        **Matched Keyword:** {execution.matched_keyword if content_available else unavailable}
+        **Matched Content:** {execution.matched_content if content_available else unavailable}
         **System Alert Message ID:** {execution.alert_system_message_id}
         **Message ID:** {execution.message_id}
         **Rule ID:** {execution.rule_id}

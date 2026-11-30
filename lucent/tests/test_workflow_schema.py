@@ -68,5 +68,17 @@ def test_portable_export_drops_guild_identifiers() -> None:
 
 def test_tier_limits_are_monotonic() -> None:
     assert limits_for_tier(Tier.FREE).max_active == 5
-    assert limits_for_tier(Tier.BASIC).max_actions == 5
+    assert limits_for_tier(Tier.FREE).max_actions == 2
+    assert limits_for_tier(Tier.PLUS).max_active == 25
+    assert limits_for_tier(Tier.PLUS).max_actions == 5
     assert limits_for_tier(Tier.PRO).max_active is None
+    assert limits_for_tier(Tier.PRO).max_actions == 20
+
+
+def test_limits_come_from_the_central_entitlement_table() -> None:
+    from core.entitlements import Limit, limit_for_tier
+
+    for tier in Tier:
+        limits = limits_for_tier(tier)
+        assert limits.max_active == limit_for_tier(Limit.WORKFLOWS_ACTIVE, tier)
+        assert limits.max_actions == limit_for_tier(Limit.WORKFLOWS_ACTIONS, tier)

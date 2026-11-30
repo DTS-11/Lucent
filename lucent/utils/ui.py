@@ -13,7 +13,7 @@ from discord.ext import commands
 from discord.ext.commands import Context
 
 from core.bot import Lucent
-from core.entitlements import Tier
+from core.entitlements import Feature
 from utils.config import UPGRADE_URL
 
 
@@ -283,9 +283,9 @@ class TicketSettings(ui.View):
 
     async def check_premium(self, guild_id: int) -> bool:
         service = getattr(self.bot, "entitlements", None)
-        if service is not None:
-            return await service.has(guild_id, Tier.BASIC)
-        return False
+        if service is None:
+            return False
+        return await service.has_feature(guild_id, Feature.TICKETS_TRANSCRIPTS)
 
     @ui.button(
         label="Close Ticket",
@@ -350,7 +350,7 @@ class TicketSettings(ui.View):
         is_premium = await self.check_premium(interaction.guild.id)
         if not is_premium:
             return await interaction.response.send_message(
-                "Transcripts are available on **Basic** and **Pro** tiers.\n"
+                "Transcripts are available on **Plus** and **Pro** tiers.\n"
                 f"[Upgrade now]({UPGRADE_URL}).",
                 ephemeral=True,
             )
