@@ -8,7 +8,7 @@
 
 <p align="center">
   <img src="https://img.shields.io/badge/discord.py-2.7.1-blue?style=flat" alt="discord.py 2.7.1">
-  <img src="https://img.shields.io/badge/Python-3.10%2B-green?style=flat&logo=python" alt="Python 3.10+">
+  <img src="https://img.shields.io/badge/Python-3.11%2B-green?style=flat&logo=python" alt="Python 3.11+">
   <img src="https://img.shields.io/badge/uv-managed-purple?style=flat" alt="uv managed">
   <img src="https://github.com/DTS-11/Lucent/actions/workflows/ci.yml/badge.svg" alt="CI">
 </p>
@@ -89,7 +89,7 @@ Entitlements are database-driven from the subscription record; no Polar product 
 
 ## • Run locally
 
-- 🐍 Python 3.10+ and [uv](https://docs.astral.sh/uv/) are required.
+- 🐍 Python 3.11+ and [uv](https://docs.astral.sh/uv/) are required.
 - 🗄️ PostgreSQL is required for database-backed features.
 - 📦 Install dependencies from the project directory:
 

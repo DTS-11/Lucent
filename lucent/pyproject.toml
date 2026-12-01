@@ -3,7 +3,7 @@ name = "lucent"
 version = "0.1.0"
 description = "Deterministic Discord operations and workflow automation"
 readme = "../README.md"
-requires-python = ">=3.10"
+requires-python = ">=3.11"
 dependencies = [
     "aiohttp",
     "async-lru",
@@ -30,7 +30,7 @@ typeCheckingMode = "standard"
 package = false
 
 [tool.ruff]
-target-version = "py310"
+target-version = "py311"
 
 [tool.ruff.lint]
 select = ["E9", "F63", "F7", "F821", "F811"]
