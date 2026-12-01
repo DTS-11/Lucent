@@ -75,6 +75,25 @@ def test_jishaku_commands_are_hidden_from_help() -> None:
         asyncio.run(bot.close())
 
 
+def test_help_cog_is_hidden_from_help_menu() -> None:
+    bot = _loaded_bot(*INITIAL_EXTENSIONS)
+    try:
+        help_cog: Any = bot.get_cog("help")
+        assert help_cog is not None
+        help_commands = list(help_cog.get_commands())
+        assert help_commands
+        assert all(_is_internal(command) for command in help_commands)
+
+        modules = _build_modules(bot)
+        assert "help" not in {name.casefold() for name in modules}
+        assert not any(entry.path.casefold() == "help" for entry in _all_entries(bot))
+
+        choices = asyncio.run(help_cog.help_autocomplete(SimpleNamespace(), ""))
+        assert "help" not in {choice.value.casefold() for choice in choices}
+    finally:
+        asyncio.run(bot.close())
+
+
 def test_help_menu_does_not_display_plans() -> None:
     ctx: Any = SimpleNamespace(guild=None, bot=None)
     embed = asyncio.run(_home_help_embed(ctx, {}))

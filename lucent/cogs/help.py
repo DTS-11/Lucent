@@ -23,7 +23,7 @@ from utils.embed import ctx_embed, red_embed
 HelpCommand = Any
 PAGE_SIZE = 6
 
-_HIDDEN_HELP_NAMES = frozenset({"jishaku"})
+_HIDDEN_HELP_NAMES = frozenset({"jishaku", "help"})
 
 
 def _emoji_text(value: Any) -> str:
@@ -146,7 +146,7 @@ def _command_root(command: HelpCommand) -> HelpCommand:
 
 
 def _is_bundled_developer_tooling(command: HelpCommand) -> bool:
-    """Recognize developer cogs that should never appear in user help."""
+    """Recognize developer or meta cogs that should never appear in user help."""
     owner = getattr(command, "binding", None) or getattr(command, "cog", None)
     cog_name = (getattr(owner, "qualified_name", "") or "").casefold()
     if cog_name in _HIDDEN_HELP_NAMES:
