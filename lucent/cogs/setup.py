@@ -637,27 +637,27 @@ class SetupHubView(SetupView):
             em.description += "\n" + notice
         em.add_field(name="Plan", value=_plan_line(self.tier), inline=False)
         em.add_field(
-            name="🛡️  Safety",
+            name="<:raidreport:1268857575919714376>  Safety",
             value="Configure AutoMod, Anti-Alt, protection thresholds, and join-rate response.",
             inline=False,
         )
         em.add_field(
-            name="⚙️  Workflows",
+            name="<:discordcog:1497265278550016110>  Workflows",
             value="Create an automation with a trigger, optional conditions, and an action.",
             inline=False,
         )
         em.add_field(
-            name="📨  Channels",
+            name="<:textchannel:1268867364183605248>  Channels",
             value="Choose where Lucent sends server audit logs.",
             inline=False,
         )
         em.add_field(
-            name="🎟️  Tickets",
+            name="<:tickets:1268867314292625469>  Tickets",
             value="Create a ticket panel and choose its channel and staff role.",
             inline=False,
         )
         em.add_field(
-            name="🧰  Moderation & Server",
+            name="<:certified_mod_badge:1268876753883889706>  Moderation & Server",
             value="Review warning defaults and the server settings Lucent reads.",
             inline=False,
         )
@@ -1374,7 +1374,7 @@ class ViewSetupView(SetupView):
         )
 
 
-class Setup(Cog, emoji=1497265278550016110):
+class Setup(Cog, emoji=1497265275777716264):
     """Discord-native configuration surfaces."""
 
     def __init__(self, bot: Lucent) -> None:
