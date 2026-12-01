@@ -105,9 +105,7 @@ async def _resolve_log_channel(
     if not guild:
         return None
     try:
-        channel = guild.get_channel(channel_id) or await guild.fetch_channel(
-            channel_id
-        )
+        channel = guild.get_channel(channel_id) or await guild.fetch_channel(channel_id)
     except (discord.Forbidden, discord.HTTPException, discord.NotFound):
         return None
     return channel if isinstance(channel, discord.TextChannel) else None

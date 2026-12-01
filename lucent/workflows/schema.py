@@ -1288,7 +1288,9 @@ async def count_active_workflows(
     for candidate in (getattr(source, "repo", None), getattr(source, "database", None)):
         candidate_count = getattr(candidate, "count_active", None)
         if candidate is not None and callable(candidate_count):
-            return int(await cast(Any, candidate_count)(guild_id, exclude_id=exclude_id))
+            return int(
+                await cast(Any, candidate_count)(guild_id, exclude_id=exclude_id)
+            )
     nested = getattr(source, "db", None)
     if nested is not None and (
         callable(getattr(nested, "fetchval", None))

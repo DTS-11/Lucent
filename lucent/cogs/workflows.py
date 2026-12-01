@@ -8,8 +8,8 @@ hub provides a simpler guided builder for common cases.
 
 from __future__ import annotations
 
-import io
 import inspect
+import io
 import json
 from typing import Any, Callable
 

@@ -439,7 +439,10 @@ class TicketPanelModal(ui.Modal, title="Create ticket panel"):
                 "Choose a valid text channel and staff role ID.", ephemeral=True
             )
             return
-        if not isinstance(interaction.user, discord.Member) or not interaction.user.guild_permissions.manage_threads:
+        if (
+            not isinstance(interaction.user, discord.Member)
+            or not interaction.user.guild_permissions.manage_threads
+        ):
             await interaction.response.send_message(
                 "You need Manage Threads to create a ticket panel.", ephemeral=True
             )
@@ -1541,7 +1544,8 @@ class Setup(Cog, emoji=1497265278550016110):
         em = green_embed(title="Channel Configuration", timestamp=True)
         em.add_field(
             name="Log channel",
-            value=getattr(channel, "mention", None) or (f"`{channel_id}`" if channel_id else "not set"),
+            value=getattr(channel, "mention", None)
+            or (f"`{channel_id}`" if channel_id else "not set"),
         )
         em.add_field(
             name="Log modules",
@@ -1667,13 +1671,8 @@ class Setup(Cog, emoji=1497265278550016110):
             or "None configured",
             inline=True,
         )
-        channel_value = (
-            getattr(log_channel, "mention", None)
-            or (
-                f"`{logs['log_channel_id']}`"
-                if logs.get("log_channel_id")
-                else "not set"
-            )
+        channel_value = getattr(log_channel, "mention", None) or (
+            f"`{logs['log_channel_id']}`" if logs.get("log_channel_id") else "not set"
         )
         em.add_field(
             name="Logging",

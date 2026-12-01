@@ -21,7 +21,9 @@ from workflows.triggers import TRIGGERS, WorkflowContext
 class FakeMessage:
     def __init__(self, content: str) -> None:
         self.content = content
-        self.author: Any = SimpleNamespace(bot=False, id=10, mention="<@10>", name="user")
+        self.author: Any = SimpleNamespace(
+            bot=False, id=10, mention="<@10>", name="user"
+        )
         self.channel: Any = SimpleNamespace(id=20)
         self.id = 30
         self.jump_url = "https://discord.test/message/30"
