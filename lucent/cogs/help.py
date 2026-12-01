@@ -23,42 +23,12 @@ from utils.embed import ctx_embed, red_embed
 HelpCommand = Any
 PAGE_SIZE = 6
 
-_CATEGORY_DESCRIPTIONS: dict[str, str] = {
-    "Moderation Actions": "Bans, kicks, timeouts, warnings and message controls",
-    "Server Management": "Roles, channels, visibility, logs and insights",
-    "Information": (
-        "Help and setup information. Message Content "
-        "dependent features are unavailable/future (no intent)."
-    ),
-    "Automation": "Workflows, automod and anti-alt configuration",
-    "Community": "Tags, templates, tickets and role menus",
-    "Utility": "Bot status, timezone, billing, invites and server/user utilities",
-    "Quick Actions": "Right-click moderation shortcuts",
-    "Other": "Additional commands",
-}
+_HIDDEN_HELP_NAMES = frozenset({"jishaku"})
 
 
 def _emoji_text(value: Any) -> str:
     """Render an emoji for embed titles, field names, and select options."""
     return str(value) if value is not None else ""
-
-
-def _emoji_key(emoji: Any) -> str:
-    """Return a stable key for deduplicating custom and Unicode emojis."""
-    emoji_id = getattr(emoji, "id", None)
-    return str(emoji_id) if emoji_id is not None else str(emoji)
-
-
-_CATEGORY_FALLBACK_EMOJIS: dict[str, discord.PartialEmoji] = {
-    "Moderation Actions": discord.PartialEmoji(name="\N{SHIELD}"),
-    "Server Management": discord.PartialEmoji(name="\N{CLIPBOARD}"),
-    "Information": discord.PartialEmoji(name="\N{INFORMATION SOURCE}"),
-    "Automation": discord.PartialEmoji(name="\N{GEAR}"),
-    "Community": discord.PartialEmoji(name="\N{SPEECH BALLOON}"),
-    "Utility": discord.PartialEmoji(name="\N{TOOLBOX}"),
-    "Quick Actions": discord.PartialEmoji(name="\N{HIGH VOLTAGE SIGN}"),
-    "Other": discord.PartialEmoji(name="\N{COMPASS}"),
-}
 
 
 def _command_cog(command: HelpCommand, bot: Lucent | None) -> Any | None:
@@ -74,42 +44,9 @@ def _command_cog(command: HelpCommand, bot: Lucent | None) -> Any | None:
 
 
 def _command_emoji(command: HelpCommand, bot: Lucent) -> Any | None:
-    """Resolve the emoji declared on the cog that owns an app command.
-
-    ``Cog.emoji`` uses ``bot.get_emoji()`` for numeric IDs, so guild emoji are
-    fetched from the bot's cache and unknown IDs still render as partial emoji.
-    """
+    """Resolve the emoji declared on the cog that owns a command."""
     cog = _command_cog(command, bot)
     return getattr(cog, "emoji", None)
-
-
-def _category_emojis(categories: dict[str, list[HelpEntry]]) -> dict[str, Any]:
-    """Pick a distinct cog-resolved emoji for each help category."""
-    result: dict[str, Any] = {}
-    used: set[str] = set()
-    for category, entries in categories.items():
-        chosen = None
-        for entry in entries:
-            if entry.emoji is None:
-                continue
-            key = _emoji_key(entry.emoji)
-            if key not in used:
-                chosen = entry.emoji
-                used.add(key)
-                break
-        if chosen is None:
-            fallback = _CATEGORY_FALLBACK_EMOJIS.get(category)
-            if fallback is not None and _emoji_key(fallback) not in used:
-                chosen = fallback
-                used.add(_emoji_key(fallback))
-            else:
-                for entry in entries:
-                    if entry.emoji is not None:
-                        chosen = entry.emoji
-                        break
-        if chosen is not None:
-            result[category] = chosen
-    return result
 
 
 def _entry_color(entry: HelpEntry, bot: Lucent | None) -> int | None:
@@ -119,75 +56,29 @@ def _entry_color(entry: HelpEntry, bot: Lucent | None) -> int | None:
     return color if isinstance(color, int) else None
 
 
-def _category_color(entries: list[HelpEntry], bot: Lucent | None) -> int | None:
-    """Pick a representative cog emoji color for a category page."""
-    for entry in entries:
-        color = _entry_color(entry, bot)
-        if color is not None:
-            return color
-    return None
-
-
-_MOD_ACTIONS = frozenset(
-    {
-        "ban",
-        "unban",
-        "banlist",
-        "kick",
-        "timeout",
-        "warn",
-        "warnings",
-        "clear",
-        "slowmode",
-        "prune",
-        "nick",
-        "decancer",
-        "visibility",
-        "lock",
-    }
-)
-_CATEGORY_BY_COG: dict[str, str] = {
-    "help": "Information",
-    "setup": "Information",
-    "mod": "Moderation Actions",
-    "safety": "Automation",
-    "workflows": "Automation",
-    "tickets": "Community",
-    "rolemenus": "Community",
-    "tags": "Community",
-    "templates": "Community",
-    "utility": "Utility",
-    "moderationactions": "Moderation Actions",
-    "servermanagement": "Server Management",
-}
-_TOP_LEVEL_CATEGORIES: dict[str, str] = {
-    "help": "Information",
-    "setup": "Information",
-    "view_setup": "Information",
-    "info": "Information",
-    "antialt": "Automation",
-    "automod": "Automation",
-    "workflow": "Automation",
-    "tag": "Community",
-    "template": "Community",
-    "tickets": "Community",
-    "rolemenu": "Community",
-}
-_HIDDEN_HELP_NAMES = frozenset({"jishaku"})
-
-
 @dataclass(frozen=True)
 class HelpEntry:
     """One discoverable command with ready-to-show usage text."""
 
     path: str
-    category: str
+    module: str
     label: str
     description: str
     usage: str
     example: str
     command: HelpCommand
     emoji: Any | None = None
+
+
+@dataclass(frozen=True)
+class HelpModule:
+    """A cog/module with its emoji, description, color, and help entries."""
+
+    name: str
+    description: str
+    emoji: Any | None
+    color: int | None
+    entries: list[HelpEntry]
 
 
 def _app_command_path(command: HelpCommand) -> str:
@@ -281,22 +172,10 @@ def _is_internal(command: HelpCommand) -> bool:
     return False
 
 
-def _command_category(command: HelpCommand, fallback: str) -> str:
-    owner = getattr(command, "binding", None) or getattr(command, "cog", None)
-    cog_name = (getattr(owner, "qualified_name", "") or "").casefold()
-    if cog_name in _CATEGORY_BY_COG:
-        return _CATEGORY_BY_COG[cog_name]
-    module = getattr(command, "module", "") or ""
-    module_name = module.rsplit(".", 1)[-1].casefold()
-    if module_name in _CATEGORY_BY_COG:
-        return _CATEGORY_BY_COG[module_name]
-    return fallback
-
-
 def _make_entry(
     command: HelpCommand,
     path: str,
-    category: str,
+    module_name: str,
     bot: Lucent,
     *,
     app_command: HelpCommand | None = None,
@@ -345,7 +224,7 @@ def _make_entry(
     emoji = _command_emoji(app, bot)
     return HelpEntry(
         path=path,
-        category=category,
+        module=module_name,
         label=label,
         description=_short_description(command),
         usage=usage.strip()[:300],
@@ -355,18 +234,33 @@ def _make_entry(
     )
 
 
-def _build_entries(bot: Lucent) -> dict[str, list[HelpEntry]]:
-    """Build categorized help entries from live prefix and application commands."""
-    categories: dict[str, list[HelpEntry]] = {
-        name: [] for name in _CATEGORY_DESCRIPTIONS
-    }
+def _cog_metadata(cog: Any | None) -> tuple[str, str, Any | None, int | None]:
+    """Extract display metadata from a cog instance."""
+    if cog is None:
+        return "Other", "Additional commands.", None, None
+    name = getattr(cog, "qualified_name", None) or type(cog).__name__
+    description = " ".join((getattr(cog, "description", "") or "").split())
+    emoji = getattr(cog, "emoji", None)
+    raw_color = getattr(cog, "color", None)
+    color = raw_color if isinstance(raw_color, int) else None
+    return name, description, emoji, color
+
+
+def _build_modules(bot: Lucent) -> dict[str, HelpModule]:
+    """Build per-cog help modules from live prefix and application commands."""
+    grouped: dict[str, list[HelpEntry]] = {}
+    meta: dict[str, tuple[str, Any | None, int | None]] = {}
     app_paths: dict[str, HelpCommand] = {}
 
-    def add(command: HelpCommand, path: str, category: str, **kwargs: Any) -> None:
+    def add(command: HelpCommand, path: str, **kwargs: Any) -> None:
         if _is_internal(command):
             return
-        categories.setdefault(category, []).append(
-            _make_entry(command, path, category, bot, **kwargs)
+        app = kwargs.get("app_command") or command
+        cog = _command_cog(app, bot) or _command_cog(command, bot)
+        name, description, emoji, color = _cog_metadata(cog)
+        meta.setdefault(name, (description, emoji, color))
+        grouped.setdefault(name, []).append(
+            _make_entry(command, path, name, bot, **kwargs)
         )
 
     def walk_app(command: HelpCommand, parent: str = "") -> None:
@@ -378,17 +272,14 @@ def _build_entries(bot: Lucent) -> dict[str, list[HelpEntry]]:
                 walk_app(child, path)
             return
         app_paths[path.casefold()] = command
-        category = _TOP_LEVEL_CATEGORIES.get(
-            path.split(" ", 1)[0], _command_category(command, "Other")
-        )
-        add(command, path, category, app_command=command)
+        add(command, path, app_command=command)
 
     for command in bot.tree.get_commands(type=discord.AppCommandType.chat_input):
         walk_app(command)
 
     for menu_type in (discord.AppCommandType.user, discord.AppCommandType.message):
         for menu in bot.tree.get_commands(type=menu_type):
-            add(menu, menu.name, "Quick Actions", app_command=menu)
+            add(menu, menu.name, app_command=menu)
 
     seen: set[str] = set()
     for command in bot.walk_commands():
@@ -404,77 +295,47 @@ def _build_entries(bot: Lucent) -> dict[str, list[HelpEntry]]:
         if path.casefold() in seen:
             continue
         seen.add(path.casefold())
-        first = path.split(" ", 1)[0]
-        if first in _MOD_ACTIONS:
-            category = "Moderation Actions"
-        elif first in {
-            "logs",
-            "insights",
-            "channel",
-            "role",
-            "slowmode",
-        }:
-            category = "Server Management"
-        elif first in {"antialt", "automod", "workflow"}:
-            category = "Automation"
-        elif first in {
-            "tag",
-            "template",
-            "tickets",
-            "tsetup",
-            "tpanels",
-            "tdelete",
-            "tadd",
-            "tremove",
-            "tclose",
-            "trename",
-            "rolemenu",
-        }:
-            category = "Community"
-        else:
-            category = _command_category(command, "Other")
-        add(command, path, category)
+        add(command, path)
 
-    for entry in categories.get("Information", []):
-        if (
-            entry.path in {"help", "setup", "view_setup"}
-            and entry.path not in app_paths
-        ):
-            app_paths[entry.path] = entry.command
-
-    for entries in categories.values():
+    modules: dict[str, HelpModule] = {}
+    for name in sorted(grouped, key=str.casefold):
+        entries = grouped[name]
         entries.sort(key=lambda entry: entry.path)
-    return {name: entries for name, entries in categories.items() if entries}
+        description, emoji, color = meta[name]
+        modules[name] = HelpModule(
+            name=name,
+            description=description,
+            emoji=emoji,
+            color=color,
+            entries=entries,
+        )
+    return modules
 
 
 def _find_entry(
-    categories: dict[str, list[HelpEntry]], query: str
-) -> tuple[str, HelpEntry] | None:
+    modules: dict[str, HelpModule], query: str
+) -> tuple[HelpModule, HelpEntry] | None:
     """Find an entry by full path, falling back to a unique leaf name."""
     wanted = query.strip().lstrip("/").casefold()
     all_entries = [
-        (category, entry)
-        for category, entries in categories.items()
-        for entry in entries
+        (module, entry) for module in modules.values() for entry in module.entries
     ]
-    for category, entry in all_entries:
+    for module, entry in all_entries:
         if entry.path.casefold() == wanted:
-            return category, entry
+            return module, entry
     matches = [
-        (category, entry)
-        for category, entry in all_entries
-        if entry.path.rsplit(" ", 1)[-1] == wanted
+        (module, entry)
+        for module, entry in all_entries
+        if entry.path.rsplit(" ", 1)[-1].casefold() == wanted
     ]
     return matches[0] if len(matches) == 1 else None
 
 
 async def _home_help_embed(
     ctx: Context,
-    categories: dict[str, list[HelpEntry]],
-    emojis: dict[str, Any] | None = None,
+    modules: dict[str, HelpModule],
 ) -> discord.Embed:
     """Build the compact landing embed; navigation lives in the view."""
-    emojis = emojis or _category_emojis(categories)
     embed = await ctx_embed(ctx, title="Lucent \u2014 Command Help", timestamp=True)
     embed.description = (
         "**Your server, on autopilot.**\n"
@@ -484,48 +345,38 @@ async def _home_help_embed(
         "• Mention (`@Lucent ban @user spam`) for daily commands and arguments.\n"
         "• Slash (`/help`, `/setup`, `/view_setup`, `/status`) for discovery and setup.\n"
         "• Right-click a user or message for quick moderation actions.\n\n"
-        "Pick a category below, then select an entry for usage and an example. "
-        "Use `/help <name>` to jump straight to details. "
+        "Pick a module below, then select an entry for usage and an example. "
+        "Use `/help <module>` to jump straight to details. "
         "`<>` required  •  `[]` optional\n\n"
         f"[Invite]({REG_INVITE}) \u2022 [Support]({SUPPORT_SERVER}) \u2022 "
         f"[Source]({REPO_LINK})"
     )
-    for category, entries in categories.items():
-        label = f"{_emoji_text(emojis.get(category))} {category}".strip()
+    for module in modules.values():
+        label = f"{_emoji_text(module.emoji)} {module.name}".strip()
+        desc = module.description or "No description provided."
+        noun = "command" if len(module.entries) == 1 else "commands"
         embed.add_field(
             name=label,
-            value=f"{_CATEGORY_DESCRIPTIONS.get(category, '')} \u2014 `{len(entries)}` commands",
+            value=f"{desc} \u2014 `{len(module.entries)}` {noun}",
             inline=False,
         )
     return embed
 
 
-async def _category_help_embed(
+async def _module_help_embed(
     ctx: Context,
-    category: str,
-    entries: list[HelpEntry],
+    module: HelpModule,
     page: int,
     pages: int,
-    emojis: dict[str, Any] | None = None,
 ) -> discord.Embed:
-    """Build one paginated category page (never one giant embed)."""
-    prefix = _emoji_text((emojis or {}).get(category))
-    title = f"{prefix} {category}".strip() if prefix else category
-    color = _category_color(entries, getattr(ctx, "bot", None))
-    embed = await ctx_embed(ctx, title=title, color=color, timestamp=True)
-    embed.description = _CATEGORY_DESCRIPTIONS.get(category, "")
-    distinct_emojis = {
-        _emoji_key(entry.emoji) for entry in entries if entry.emoji is not None
-    }
-    show_entry_emoji = len(distinct_emojis) > 1
+    """Build one paginated module page (never one giant embed)."""
+    prefix = _emoji_text(module.emoji)
+    title = f"{prefix} {module.name}".strip() if prefix else module.name
+    embed = await ctx_embed(ctx, title=title, color=module.color, timestamp=True)
+    embed.description = module.description
     start = page * PAGE_SIZE
-    for entry in entries[start : start + PAGE_SIZE]:
-        field_name = (
-            f"{_emoji_text(entry.emoji)} {entry.label}".strip()
-            if show_entry_emoji and entry.emoji is not None
-            else entry.label
-        )
-        embed.add_field(name=field_name, value=entry.description, inline=False)
+    for entry in module.entries[start : start + PAGE_SIZE]:
+        embed.add_field(name=entry.label, value=entry.description, inline=False)
     embed.set_footer(
         text=f"Page {page + 1}/{pages}  \u2022  Select a command for usage",
         icon_url=ctx.author.display_avatar.url,
@@ -535,20 +386,19 @@ async def _category_help_embed(
 
 async def _entry_help_embed(
     ctx: Context,
-    category: str,
+    module: HelpModule,
     entry: HelpEntry,
-    emojis: dict[str, Any] | None = None,
 ) -> discord.Embed:
     """Build the detail embed for a single command."""
-    emoji = entry.emoji if entry.emoji is not None else (emojis or {}).get(category)
+    emoji = entry.emoji if entry.emoji is not None else module.emoji
     prefix = _emoji_text(emoji)
     title = f"{prefix} {entry.label}".strip() if prefix else entry.label
-    color = _entry_color(entry, getattr(ctx, "bot", None))
+    color = _entry_color(entry, getattr(ctx, "bot", None)) or module.color
     embed = await ctx_embed(ctx, title=title, color=color, timestamp=True)
     embed.description = entry.description
     embed.add_field(name="Usage", value=f"```{entry.usage}```", inline=False)
     embed.add_field(name="Example", value=f"```{entry.example}```", inline=False)
-    embed.add_field(name="Category", value=category, inline=True)
+    embed.add_field(name="Module", value=module.name, inline=True)
     cooldown = getattr(getattr(entry.command, "_buckets", None), "_cooldown", None)
     if cooldown is not None:
         embed.add_field(
@@ -557,40 +407,45 @@ async def _entry_help_embed(
             inline=True,
         )
     embed.set_footer(
-        text="Use Back to return to the category list.",
+        text="Use Back to return to the module list.",
         icon_url=ctx.author.display_avatar.url,
     )
     return embed
 
 
-class _HelpCategorySelect(ui.Select):
-    """Top-level category picker."""
+class _HelpModuleSelect(ui.Select):
+    """Top-level module picker."""
 
     def __init__(self, view: HelpView) -> None:
         self.help_view = view
         options = [
             SelectOption(
-                label=category[:100],
-                description=_truncate(description, 100),
-                emoji=view.category_emojis.get(category),
+                label=module.name[:100],
+                description=_truncate(
+                    module.description or "No description provided.", 100
+                ),
+                value=module.name,
+                emoji=module.emoji,
             )
-            for category, description in _CATEGORY_DESCRIPTIONS.items()
-            if category in view.categories
+            for module in view.modules.values()
         ]
         super().__init__(
-            placeholder="Choose a category\u2026",
+            placeholder="Choose a module\u2026",
             min_values=1,
             max_values=1,
-            options=options[:25],
-            custom_id="help_category_select",
+            options=options[:25] or [SelectOption(label="No modules", value="__home")],
+            custom_id="help_module_select",
         )
 
     async def callback(self, interaction: Interaction) -> None:
-        await self.help_view.show_category(interaction, self.values[0])
+        if self.values[0] == "__home":
+            await self.help_view.go_home(interaction)
+        else:
+            await self.help_view.show_module(interaction, self.values[0])
 
 
 class _HelpCommandSelect(ui.Select):
-    """Command picker for the current category page."""
+    """Command picker for the current module page."""
 
     def __init__(self, view: HelpView) -> None:
         self.help_view = view
@@ -598,7 +453,7 @@ class _HelpCommandSelect(ui.Select):
             placeholder="Choose a command\u2026",
             min_values=1,
             max_values=1,
-            options=[SelectOption(label="Choose a category first", value="__home")],
+            options=[SelectOption(label="Choose a module first", value="__home")],
             custom_id="help_command_select",
         )
 
@@ -610,49 +465,45 @@ class _HelpCommandSelect(ui.Select):
 
 
 class HelpView(ui.View):
-    """Paginated help browser with category/command selects and buttons."""
+    """Paginated help browser with module/command selects and buttons."""
 
     def __init__(
         self,
         ctx: Context,
         bot: Lucent,
-        categories: dict[str, list[HelpEntry]],
+        modules: dict[str, HelpModule],
         *,
-        category: str | None = None,
+        module: str | None = None,
         selected: str | None = None,
-        category_emojis: dict[str, Any] | None = None,
     ) -> None:
         super().__init__(timeout=180)
         self.ctx = ctx
         self.bot = bot
-        self.categories = categories
-        self.category = category
+        self.modules = modules
+        self.module = module
         self.selected = selected
         self.page = 0
         self.history: list[tuple[str | None, int, str | None]] = []
         self.message: discord.Message | None = None
-        self.category_emojis = (
-            _category_emojis(categories) if category_emojis is None else category_emojis
-        )
-        self.category_select = _HelpCategorySelect(self)
+        self.module_select = _HelpModuleSelect(self)
         self.command_select = _HelpCommandSelect(self)
-        self.add_item(self.category_select)
+        self.add_item(self.module_select)
         self.add_item(self.command_select)
         self._refresh_components()
 
     def _page_count(self) -> int:
-        if self.category is None:
+        if self.module is None:
             return 1
-        return max(1, math.ceil(len(self.categories[self.category]) / PAGE_SIZE))
+        return max(1, math.ceil(len(self.modules[self.module].entries) / PAGE_SIZE))
 
     def _page_entries(self) -> list[HelpEntry]:
-        if self.category is None:
+        if self.module is None:
             return []
-        entries = self.categories[self.category]
+        entries = self.modules[self.module].entries
         return entries[self.page * PAGE_SIZE : (self.page + 1) * PAGE_SIZE]
 
     def _refresh_components(self) -> None:
-        if self.category is not None and self.selected is None:
+        if self.module is not None and self.selected is None:
             options = [
                 SelectOption(
                     label=entry.label[:100],
@@ -663,12 +514,12 @@ class HelpView(ui.View):
                 for entry in self._page_entries()
             ]
         else:
-            options = [SelectOption(label="Choose a category", value="__home")]
+            options = [SelectOption(label="Choose a module", value="__home")]
         self.command_select.options = options[:25]
 
         disabled = {
-            "help_prev": self.category is None or self.page <= 0,
-            "help_next": self.category is None or self.page >= self._page_count() - 1,
+            "help_prev": self.module is None or self.page <= 0,
+            "help_next": self.module is None or self.page >= self._page_count() - 1,
             "help_back": not self.history,
         }
         for child in self.children:
@@ -677,27 +528,21 @@ class HelpView(ui.View):
                 cast(Any, child).disabled = disabled[custom_id]
 
     def _remember(self) -> None:
-        self.history.append((self.category, self.page, self.selected))
+        self.history.append((self.module, self.page, self.selected))
 
     async def _render_embed(self) -> discord.Embed:
         if self.selected is not None:
-            found = _find_entry(self.categories, self.selected)
+            found = _find_entry(self.modules, self.selected)
             if found is not None:
-                category, entry = found
-                return await _entry_help_embed(
-                    self.ctx, category, entry, self.category_emojis
-                )
-        if self.category is None:
-            return await _home_help_embed(
-                self.ctx, self.categories, self.category_emojis
-            )
-        return await _category_help_embed(
+                module, entry = found
+                return await _entry_help_embed(self.ctx, module, entry)
+        if self.module is None:
+            return await _home_help_embed(self.ctx, self.modules)
+        return await _module_help_embed(
             self.ctx,
-            self.category,
-            self.categories[self.category],
+            self.modules[self.module],
             self.page,
             self._page_count(),
-            self.category_emojis,
         )
 
     async def _render(self, interaction: Interaction) -> None:
@@ -705,15 +550,15 @@ class HelpView(ui.View):
         self._refresh_components()
         await interaction.response.edit_message(embed=embed, view=self)
 
-    async def show_category(self, interaction: Interaction, category: str) -> None:
-        """Switch to a category, remembering where the user came from."""
-        if category not in self.categories:
+    async def show_module(self, interaction: Interaction, module: str) -> None:
+        """Switch to a module, remembering where the user came from."""
+        if module not in self.modules:
             await interaction.response.send_message(
-                "That category is no longer available.", ephemeral=True
+                "That module is no longer available.", ephemeral=True
             )
             return
         self._remember()
-        self.category = category
+        self.module = module
         self.page = 0
         self.selected = None
         await self._render(interaction)
@@ -735,9 +580,9 @@ class HelpView(ui.View):
         await self.go_home(interaction)
 
     async def go_home(self, interaction: Interaction) -> None:
-        """Return to the category overview."""
+        """Return to the module overview."""
         self._remember()
-        self.category = None
+        self.module = None
         self.page = 0
         self.selected = None
         await self._render(interaction)
@@ -749,13 +594,13 @@ class HelpView(ui.View):
         custom_id="help_back",
     )
     async def go_back(self, interaction: Interaction, button: ui.Button) -> None:
-        """Step back through previous categories and command details."""
+        """Step back through previous modules and command details."""
         if not self.history:
             await interaction.response.send_message(
                 "You are already at the home menu.", ephemeral=True
             )
             return
-        self.category, self.page, self.selected = self.history.pop()
+        self.module, self.page, self.selected = self.history.pop()
         await self._render(interaction)
 
     @ui.button(
@@ -764,8 +609,8 @@ class HelpView(ui.View):
         custom_id="help_prev",
     )
     async def previous_page(self, interaction: Interaction, button: ui.Button) -> None:
-        """Show the previous page of the current category."""
-        if self.category is None or self.page <= 0:
+        """Show the previous page of the current module."""
+        if self.module is None or self.page <= 0:
             await interaction.response.send_message(
                 "There is no previous page.", ephemeral=True
             )
@@ -780,8 +625,8 @@ class HelpView(ui.View):
         custom_id="help_next",
     )
     async def next_page(self, interaction: Interaction, button: ui.Button) -> None:
-        """Show the next page of the current category."""
-        if self.category is None or self.page >= self._page_count() - 1:
+        """Show the next page of the current module."""
+        if self.module is None or self.page >= self._page_count() - 1:
             await interaction.response.send_message(
                 "There is no next page.", ephemeral=True
             )
@@ -854,58 +699,46 @@ class Help(Cog, emoji="\N{INFORMATION SOURCE}"):
         await ctx.send(embed=embed)
 
     async def _send_help(self, ctx: Context, query: str | None = None) -> None:
-        categories = _build_entries(self.bot)
-        category_emojis = _category_emojis(categories)
+        modules = _build_modules(self.bot)
         view: HelpView | None = None
 
         if query:
             wanted = query.strip().casefold()
-            for category, entries in categories.items():
-                if category.casefold() == wanted:
-                    embed = await _category_help_embed(
+            for module in modules.values():
+                if module.name.casefold() == wanted:
+                    embed = await _module_help_embed(
                         ctx,
-                        category,
-                        entries,
+                        module,
                         0,
-                        math.ceil(len(entries) / PAGE_SIZE),
-                        category_emojis,
+                        math.ceil(len(module.entries) / PAGE_SIZE),
                     )
                     view = HelpView(
                         ctx,
                         self.bot,
-                        categories,
-                        category=category,
-                        category_emojis=category_emojis,
+                        modules,
+                        module=module.name,
                     )
                     break
             else:
-                found = _find_entry(categories, wanted)
+                found = _find_entry(modules, wanted)
                 if found is not None:
-                    category, entry = found
-                    embed = await _entry_help_embed(
-                        ctx, category, entry, category_emojis
-                    )
+                    module, entry = found
+                    embed = await _entry_help_embed(ctx, module, entry)
                     view = HelpView(
                         ctx,
                         self.bot,
-                        categories,
-                        category=category,
+                        modules,
+                        module=module.name,
                         selected=entry.path,
-                        category_emojis=category_emojis,
                     )
                 else:
                     embed = red_embed(
-                        description=f"No command or category named `{query}` was found. "
+                        description=f"No module or command named `{query}` was found. "
                         "Use `/help` to browse."
                     )
         else:
-            embed = await _home_help_embed(ctx, categories, category_emojis)
-            view = HelpView(
-                ctx,
-                self.bot,
-                categories,
-                category_emojis=category_emojis,
-            )
+            embed = await _home_help_embed(ctx, modules)
+            view = HelpView(ctx, self.bot, modules)
 
         if view is not None:
             view.message = await self._send_with_view(ctx, embed, view)
@@ -926,31 +759,39 @@ class Help(Cog, emoji="\N{INFORMATION SOURCE}"):
     @commands.hybrid_command(
         name="help",
         aliases=["h"],
-        help="Browse commands or get detailed help for one command/category.",
+        help="Browse commands or get detailed help for a module.",
         with_app_command=True,
     )
-    @app_commands.describe(query="Command or category to look up (optional)")
+    @app_commands.describe(query="Module to look up (optional)")
     async def help_command(self, ctx: Context, *, query: str | None = None) -> None:
-        """Browse the interactive command menu or look up one command."""
+        """Browse the interactive command menu or look up a module."""
         await self._send_help(ctx, query)
 
     @help_command.autocomplete("query")
     async def help_autocomplete(
         self, interaction: discord.Interaction, current: str
     ) -> list[app_commands.Choice[str]]:
-        """Suggest real slash paths and category names."""
-        current = current.casefold().lstrip("/")
-        names: set[str] = set()
-        for category, entries in _build_entries(self.bot).items():
-            if not current or current in category.casefold():
-                names.add(category)
-            for entry in entries:
-                if not current or current in entry.path.casefold():
-                    names.add(entry.path)
-        return [
-            app_commands.Choice(name=name[:100], value=name)
-            for name in sorted(names)[:25]
-        ]
+        """Suggest modules with their emoji, name, and description."""
+        needle = current.strip().casefold().lstrip("/")
+        choices: list[app_commands.Choice[str]] = []
+        for module in _build_modules(self.bot).values():
+            if (
+                needle
+                and needle not in module.name.casefold()
+                and needle not in module.description.casefold()
+            ):
+                continue
+            label = f"{_emoji_text(module.emoji)} {module.name}".strip()
+            display = (
+                f"{label} \u2014 {module.description}" if module.description else label
+            )
+            choices.append(
+                app_commands.Choice(
+                    name=_truncate(display, 100),
+                    value=module.name[:100],
+                )
+            )
+        return choices[:25]
 
 
 async def setup(bot: Lucent) -> None:

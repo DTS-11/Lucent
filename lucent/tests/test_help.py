@@ -10,14 +10,11 @@ from typing import Any
 from PIL import Image
 
 from cogs.help import (
-    _CATEGORY_DESCRIPTIONS,
-    _build_entries,
-    _category_emojis,
-    _category_help_embed,
-    _emoji_key,
+    _build_modules,
     _entry_help_embed,
     _home_help_embed,
     _is_internal,
+    _module_help_embed,
 )
 from cogs.utility import _PREMIUM_HELP
 from core.bot import INITIAL_EXTENSIONS, Lucent
@@ -49,7 +46,9 @@ def _loaded_bot(*extensions: str) -> Lucent:
 
 
 def _all_entries(bot: Lucent) -> list[Any]:
-    return [entry for entries in _build_entries(bot).values() for entry in entries]
+    return [
+        entry for module in _build_modules(bot).values() for entry in module.entries
+    ]
 
 
 def _embed_text(embed: Any) -> str:
@@ -85,9 +84,6 @@ def test_help_menu_does_not_display_plans() -> None:
     for marker in _PLAN_MARKERS:
         assert marker not in text
         assert marker not in _PREMIUM_HELP
-        assert all(
-            marker not in description for description in _CATEGORY_DESCRIPTIONS.values()
-        )
 
 
 def test_premium_command_remains_in_help_without_plan_copy() -> None:
@@ -112,7 +108,7 @@ def test_help_and_utility_cogs_are_separated() -> None:
         utility_commands = {c.qualified_name for c in utility_cog.get_commands()}
         assert {"invite", "premium", "status", "timezone"}.issubset(utility_commands)
         assert "help" not in utility_commands
-        utility_entries = _build_entries(bot)["Utility"]
+        utility_entries = _build_modules(bot)["Utility"].entries
         assert {"invite", "premium", "status", "timezone"}.issubset(
             {e.path for e in utility_entries}
         )
@@ -123,7 +119,7 @@ def test_help_and_utility_cogs_are_separated() -> None:
 def test_context_menu_entries_have_descriptions() -> None:
     bot = _loaded_bot(*INITIAL_EXTENSIONS)
     try:
-        entries = _build_entries(bot)["Quick Actions"]
+        entries = _build_modules(bot)["Mod"].entries
         assert all(entry.description != "No description provided." for entry in entries)
         descriptions = {entry.path: entry.description for entry in entries}
         for path, snippet in _CONTEXT_DESCRIPTIONS.items():
@@ -132,23 +128,11 @@ def test_context_menu_entries_have_descriptions() -> None:
         asyncio.run(bot.close())
 
 
-def test_help_category_emojis_are_not_repeated() -> None:
+def test_home_help_embed_displays_each_cog_with_emoji_and_description() -> None:
     bot = _loaded_bot(*INITIAL_EXTENSIONS)
     try:
-        categories = _build_entries(bot)
-        category_emojis = _category_emojis(categories)
-        assert set(category_emojis) == set(categories)
-        keys = [_emoji_key(emoji) for emoji in category_emojis.values()]
-        assert len(keys) == len(set(keys))
-    finally:
-        asyncio.run(bot.close())
-
-
-def test_category_help_embed_shows_cog_emojis_for_multi_cog_categories() -> None:
-    bot = _loaded_bot(*INITIAL_EXTENSIONS)
-    try:
-        categories = _build_entries(bot)
-        category_emojis = _category_emojis(categories)
+        modules = _build_modules(bot)
+        assert "Dev" not in modules
         ctx: Any = SimpleNamespace(
             guild=None,
             bot=bot,
@@ -156,29 +140,41 @@ def test_category_help_embed_shows_cog_emojis_for_multi_cog_categories() -> None
                 display_avatar=SimpleNamespace(url="https://example.com/a.png")
             ),
         )
+        embed = asyncio.run(_home_help_embed(ctx, modules))
+        fields = {field.name: field.value for field in embed.fields}
+        for module in modules.values():
+            expected_name = f"{module.emoji} {module.name}".strip()
+            assert expected_name in fields
+            assert module.description in (fields[expected_name] or "")
 
-        community_entries = categories["Community"]
-        community_embed = asyncio.run(
-            _category_help_embed(
-                ctx, "Community", community_entries, 0, 1, category_emojis
-            )
-        )
-        assert any(
-            field.name is not None and str(entry.emoji) in field.name
-            for entry, field in zip(community_entries, community_embed.fields)
-            if entry.emoji is not None
-        )
+        mod_module = modules["Mod"]
+        mod_embed = asyncio.run(_module_help_embed(ctx, mod_module, 0, 1))
+        assert mod_embed.title == f"{mod_module.emoji} {mod_module.name}".strip()
+        assert mod_embed.description == mod_module.description
+    finally:
+        asyncio.run(bot.close())
 
-        mod_entries = categories["Moderation Actions"]
-        mod_embed = asyncio.run(
-            _category_help_embed(
-                ctx, "Moderation Actions", mod_entries, 0, 1, category_emojis
-            )
-        )
-        assert all(
-            field.name == entry.label
-            for entry, field in zip(mod_entries, mod_embed.fields)
-        )
+
+def test_help_autocomplete_only_returns_modules_with_emoji_and_description() -> None:
+    bot = _loaded_bot(*INITIAL_EXTENSIONS)
+    try:
+        help_cog: Any = bot.get_cog("help")
+        assert help_cog is not None
+        modules = _build_modules(bot)
+        interaction: Any = SimpleNamespace()
+
+        choices = asyncio.run(help_cog.help_autocomplete(interaction, ""))
+        assert {choice.value for choice in choices} == set(modules)
+        for choice in choices:
+            module = modules[choice.value]
+            assert str(module.emoji) in choice.name
+            assert module.name in choice.name
+            if module.description:
+                assert module.description[:20] in choice.name
+
+        filtered = asyncio.run(help_cog.help_autocomplete(interaction, "ticket"))
+        assert [choice.value for choice in filtered] == ["Tickets"]
+        assert asyncio.run(help_cog.help_autocomplete(interaction, "ban")) == []
     finally:
         asyncio.run(bot.close())
 
@@ -240,9 +236,11 @@ def test_cog_emoji_color_extracted_with_colorthief_and_used_in_embeds() -> None:
             tags_cog: Any = bot.get_cog("tags")
             assert tags_cog is not None
             tags_cog._emoji_color = cog.color
-            entries = _build_entries(bot)["Community"]
-            tag_entry = next(e for e in entries if e.path.startswith("tag "))
-            entry_embed = await _entry_help_embed(ctx, "Community", tag_entry)
+            tags_module = _build_modules(bot)["Tags"]
+            tag_entry = next(
+                e for e in tags_module.entries if e.path.startswith("tag ")
+            )
+            entry_embed = await _entry_help_embed(ctx, tags_module, tag_entry)
             assert entry_embed.color is not None
             assert entry_embed.color.value == cog.color
         finally:
