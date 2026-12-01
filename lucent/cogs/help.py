@@ -691,10 +691,10 @@ class Help(Cog, emoji="\N{INFORMATION SOURCE}"):
         self.bot.help_command = None  # type: ignore[assignment]
 
     async def _respond(self, ctx: Context, embed: discord.Embed) -> None:
-        """Send slash help privately; prefix invocations stay public."""
+        """Send help publicly for both slash and prefix invocations."""
         interaction = ctx.interaction
         if interaction is not None and not interaction.response.is_done():
-            await interaction.response.send_message(embed=embed, ephemeral=True)
+            await interaction.response.send_message(embed=embed)
             return
         await ctx.send(embed=embed)
 
@@ -750,9 +750,7 @@ class Help(Cog, emoji="\N{INFORMATION SOURCE}"):
     ) -> discord.Message:
         interaction = ctx.interaction
         if interaction is not None and not interaction.response.is_done():
-            await interaction.response.send_message(
-                embed=embed, view=view, ephemeral=True
-            )
+            await interaction.response.send_message(embed=embed, view=view)
             return await interaction.original_response()
         return await ctx.send(embed=embed, view=view)
 

@@ -5,9 +5,8 @@ member changes to configured log channels.
 """
 
 import asyncio
-import datetime
 from collections import defaultdict
-from typing import List, Sequence, Union
+from typing import Any, List, Sequence, Union
 
 import discord
 from discord.utils import escape_markdown
@@ -18,6 +17,78 @@ from core.cog import Cog
 from core.entitlements import Feature, Tier, minimum_tier
 from utils.embed import green_embed, guild_embed, orange_embed, red_embed
 from utils.formats import format_date
+
+_FALLBACK_GUILD_ICON = "https://cdn.discordapp.com/embed/avatars/1.png"
+
+
+def _truncate(text: str, limit: int = 1024) -> str:
+    """Truncate text to fit Discord embed limits."""
+    if len(text) <= limit:
+        return text
+    return text[: limit - 3] + "..."
+
+
+def _avatar_url(user: discord.abc.User | None) -> str | None:
+    """Return a user's display avatar URL, if available."""
+    if user is None:
+        return None
+    return user.display_avatar.url
+
+
+def _guild_icon(guild: discord.Guild | None) -> str:
+    """Return the guild icon URL or Discord's default fallback icon."""
+    if guild is not None and guild.icon is not None:
+        return guild.icon.url
+    return _FALLBACK_GUILD_ICON
+
+
+def _format_user(user: discord.abc.User | None) -> str:
+    """Format a user with mention, escaped tag, and ID."""
+    if user is None:
+        return "Unknown"
+    return f"{user.mention} ({escape_markdown(str(user))} · `{user.id}`)"
+
+
+def _format_text_block(text: str | None, *, limit: int = 1000) -> str:
+    """Format optional text safely for an embed field."""
+    if not text:
+        return "*None*"
+    return _truncate(text, limit)
+
+
+def _format_mentions(items: Sequence[Any], *, empty: str = "None") -> str:
+    """Format a sequence of channels or roles into mentions."""
+    if not items:
+        return empty
+    mentions = [getattr(item, "mention", str(item)) for item in items]
+    return _truncate(", ".join(mentions), 1024)
+
+
+def _format_enum(value: Any) -> str:
+    """Turn a Discord enum or string into a readable title-cased label."""
+    name = getattr(value, "name", None)
+    if isinstance(name, str):
+        return name.replace("_", " ").title()
+    return str(value).replace("_", " ").title()
+
+
+def _format_automod_actions(actions: Sequence[discord.AutoModRuleAction]) -> str:
+    """Format AutoMod actions into a readable summary."""
+    if not actions:
+        return "None"
+    parts: list[str] = []
+    for action in actions:
+        label = _format_enum(action.type)
+        details: list[str] = []
+        if getattr(action, "channel_id", None):
+            details.append(f"<#{action.channel_id}>")
+        if getattr(action, "duration", None):
+            details.append(format_timespan(action.duration.total_seconds()))
+        if details:
+            parts.append(f"{label} ({', '.join(details)})")
+        else:
+            parts.append(label)
+    return _truncate(", ".join(parts), 1024)
 
 
 class GuildLogs(Cog):
@@ -92,224 +163,233 @@ class GuildLogs(Cog):
             return "all" in modules and tier >= minimum_tier(Feature.LOGGING_ADVANCED)
         return "all" in modules or module in modules
 
+    async def _is_enabled(
+        self, guild_id: int, module_type: str
+    ) -> discord.TextChannel | None:
+        """Return the log channel if logging for ``module_type`` is enabled."""
+        channel = await self.get_logs_channel(guild_id)
+        if not channel:
+            return None
+        if await self.check_log_enabled(
+            guild_id, "all"
+        ) or await self.check_log_enabled(guild_id, module_type):
+            return channel
+        return None
+
     @Cog.listener()
     async def on_message_edit(self, before: discord.Message, after: discord.Message):
         if not before.guild or not after.guild:
             return
-
-        channel = await self.get_logs_channel(before.guild.id)
-        should_log_all = await self.check_log_enabled(before.guild.id, "all")
-        should_log_messages = await self.check_log_enabled(before.guild.id, "messages")
-
-        if not channel:
-            return
-
         if before.author.bot:
             return
-
-        # Without Message Content, edited messages look identical and no useful
-        # before/after text can be logged.
-        if not getattr(self.bot, "can_read_message_content", False):
-            return
-
         if before.content == after.content:
             return
 
-        if should_log_all or should_log_messages:
-            em = green_embed(
-                title=f"Message edited in #{before.channel}",
-                timestamp=True,
-            )
-            em.add_field(name="- Before", value=before.content, inline=False)
-            em.add_field(name="+ After", value=after.content, inline=False)
-            em.set_author(
-                name=before.author,
-                icon_url=before.author.avatar.url if before.author.avatar else None,
-            )
-            em.set_footer(text=f"User ID: {before.author.id}")
+        channel = await self._is_enabled(before.guild.id, "messages")
+        if not channel:
+            return
 
-            await self.bot.send_log(channel, embed=em)
+        em = green_embed(
+            title="Message Edited",
+            description=(
+                f"> **Author:** {_format_user(before.author)}\n"
+                f"> **Channel:** {before.channel.mention}\n"
+                f"> **Message:** [Jump to message]({after.jump_url}) (`{after.id}`)"
+            ),
+            timestamp=True,
+        )
+        em.add_field(
+            name="Before",
+            value=_format_text_block(before.content),
+            inline=False,
+        )
+        em.add_field(
+            name="After",
+            value=_format_text_block(after.content),
+            inline=False,
+        )
+        em.set_author(name=str(before.author), icon_url=_avatar_url(before.author))
+        em.set_footer(text=f"User ID: {before.author.id} · Message ID: {after.id}")
+
+        await self.bot.send_log(channel, embed=em)
 
     @Cog.listener()
     async def on_message_delete(self, msg: discord.Message):
-        if not msg.guild:
+        if not msg.guild or msg.author.bot:
             return
 
-        channel = await self.get_logs_channel(msg.guild.id)
-        should_log_all = await self.check_log_enabled(msg.guild.id, "all")
-        should_log_messages = await self.check_log_enabled(msg.guild.id, "messages")
-
+        channel = await self._is_enabled(msg.guild.id, "messages")
         if not channel:
             return
 
-        if msg.author.bot:
-            return
+        metadata = (
+            f"> **Author:** {_format_user(msg.author)}\n"
+            f"> **Channel:** {msg.channel.mention}\n"
+            f"> **Sent:** {format_date(msg.created_at)}\n"
+            f"> **Message ID:** `{msg.id}`"
+        )
 
-        if should_log_all or should_log_messages:
-            description_parts = []
-            if msg.content:
-                description_parts.append(msg.content)
-            if msg.attachments:
-                attachment_lines = "\n".join(
-                    f"[{a.filename}]({a.proxy_url})" for a in msg.attachments
-                )
-                description_parts.append(f"**Attachments:**\n{attachment_lines}")
-            if not description_parts:
-                description_parts.append(
-                    "*Unavailable without the Message Content intent*"
-                    if not getattr(self.bot, "can_read_message_content", False)
-                    else "*No content*"
-                )
+        body_parts: list[str] = [metadata]
+        if msg.content:
+            body_parts.append(f"**Content**\n{_truncate(msg.content, 2000)}")
+        elif not msg.attachments:
+            body_parts.append("**Content**\n*No text content*")
 
-            em = red_embed(
-                title=f"Message Deleted in #{msg.channel}",
-                description="\n\n".join(description_parts),
-                timestamp=True,
+        if msg.attachments:
+            attachment_lines = "\n".join(
+                f"• [{escape_markdown(a.filename)}]({a.proxy_url})"
+                for a in msg.attachments[:10]
             )
-            em.set_author(
-                name=msg.author,
-                icon_url=msg.author.avatar.url if msg.author.avatar else None,
+            if len(msg.attachments) > 10:
+                attachment_lines += f"\n• *...and {len(msg.attachments) - 10} more*"
+            body_parts.append(
+                f"**Attachments ({len(msg.attachments)})**\n{attachment_lines}"
             )
-            em.set_footer(text=f"User ID: {msg.author.id}")
 
-            first_attachment = msg.attachments[0] if msg.attachments else None
-            if (
-                first_attachment
-                and first_attachment.content_type
-                and first_attachment.content_type.startswith("image/")
-            ):
-                em.set_image(url=first_attachment.proxy_url)
+        em = red_embed(
+            title="Message Deleted",
+            description=_truncate("\n\n".join(body_parts), 4096),
+            timestamp=True,
+        )
+        em.set_author(name=str(msg.author), icon_url=_avatar_url(msg.author))
+        em.set_footer(text=f"User ID: {msg.author.id} · Message ID: {msg.id}")
 
-            await self.bot.send_log(channel, embed=em)
+        first_attachment = msg.attachments[0] if msg.attachments else None
+        if (
+            first_attachment
+            and first_attachment.content_type
+            and first_attachment.content_type.startswith("image/")
+        ):
+            em.set_image(url=first_attachment.proxy_url)
+
+        await self.bot.send_log(channel, embed=em)
 
     @Cog.listener()
     async def on_bulk_message_delete(self, msgs: List[discord.Message]):
-        if not msgs[0].guild:
+        if not msgs or not msgs[0].guild:
             return
 
-        channel = await self.get_logs_channel(msgs[0].guild.id)
-        should_log_all = await self.check_log_enabled(msgs[0].guild.id, "all")
-        should_log_messages = await self.check_log_enabled(msgs[0].guild.id, "messages")
-
+        guild = msgs[0].guild
+        channel = await self._is_enabled(guild.id, "messages")
         if not channel:
             return
 
-        if should_log_all or should_log_messages:
-            em = red_embed(
-                title="Bulk Message Deleted",
-                description=f"**{len(msgs)}** messages deleted in {msgs[0].channel}",
-                timestamp=True,
-            )
-            em.set_author(
-                name=msgs[0].author,
-                icon_url=msgs[0].author.avatar.url if msgs[0].author.avatar else None,
-            )
-            em.set_footer(text=f"User ID: {msgs[0].author.id}")
+        target_channel = msgs[0].channel
+        authors: list[str] = []
+        seen_ids: set[int] = set()
+        for m in msgs:
+            if m.author.id not in seen_ids:
+                seen_ids.add(m.author.id)
+                authors.append(f"{m.author.mention} (`{m.author.id}`)")
 
-            await self.bot.send_log(channel, embed=em)
+        author_summary = ", ".join(authors[:5])
+        if len(authors) > 5:
+            author_summary += f" *+{len(authors) - 5} more*"
+
+        em = red_embed(
+            title="Bulk Messages Deleted",
+            description=(
+                f"> **Channel:** {target_channel.mention}\n"
+                f"> **Count:** {len(msgs)} messages\n"
+                f"> **Authors ({len(authors)}):** {author_summary or 'Unknown'}"
+            ),
+            timestamp=True,
+        )
+        em.set_footer(text=f"Channel ID: {target_channel.id}")
+
+        await self.bot.send_log(channel, embed=em)
 
     @Cog.listener()
     async def on_member_ban(self, guild: discord.Guild, user: discord.User):
-        channel = await self.get_logs_channel(guild.id)
-        should_log_all = await self.check_log_enabled(guild.id, "all")
-        should_log_mod = await self.check_log_enabled(guild.id, "mod")
-
+        channel = await self._is_enabled(guild.id, "mod")
         if not channel:
             return
 
-        if should_log_all or should_log_mod:
-            reason = None
-            try:
-                async for entry in guild.audit_logs(
-                    limit=5, action=discord.AuditLogAction.ban
-                ):
-                    if entry.target and entry.target.id == user.id:
-                        reason = entry.reason
-                        break
-            except discord.errors.Forbidden:
-                pass
+        reason = None
+        moderator = None
+        try:
+            async for entry in guild.audit_logs(
+                limit=5, action=discord.AuditLogAction.ban
+            ):
+                if entry.target and entry.target.id == user.id:
+                    reason = entry.reason
+                    moderator = entry.user
+                    break
+        except discord.errors.Forbidden:
+            pass
 
-            em = red_embed(
-                title="Member Banned",
-                timestamp=True,
-            )
+        lines = [f"> **User:** {_format_user(user)}"]
+        if moderator is not None:
+            lines.append(f"> **Moderator:** {_format_user(moderator)}")
+        lines.append(f"> **Reason:** {reason or 'No reason provided'}")
 
-            em.add_field(
-                name="Reason", value=reason or "No reason provided", inline=False
-            )
+        em = red_embed(
+            title="Member Banned",
+            description="\n".join(lines),
+            timestamp=True,
+        )
+        em.set_author(name=str(user), icon_url=_avatar_url(user))
+        em.set_footer(text=f"User ID: {user.id}")
 
-            em.set_author(name=user, icon_url=user.avatar.url if user.avatar else None)
-            em.set_footer(text=f"User ID: {user.id}")
-
-            await self.bot.send_log(channel, embed=em)
+        await self.bot.send_log(channel, embed=em)
 
     @Cog.listener()
     async def on_member_unban(self, guild: discord.Guild, user: discord.User):
-        channel = await self.get_logs_channel(guild.id)
-        should_log_all = await self.check_log_enabled(guild.id, "all")
-        should_log_mod = await self.check_log_enabled(guild.id, "mod")
-
+        channel = await self._is_enabled(guild.id, "mod")
         if not channel:
             return
 
-        if should_log_all or should_log_mod:
-            reason = None
-            try:
-                async for entry in guild.audit_logs(
-                    limit=5, action=discord.AuditLogAction.unban
-                ):
-                    if entry.target and entry.target.id == user.id:
-                        reason = entry.reason
-                        break
-            except discord.errors.Forbidden:
-                pass
+        reason = None
+        moderator = None
+        try:
+            async for entry in guild.audit_logs(
+                limit=5, action=discord.AuditLogAction.unban
+            ):
+                if entry.target and entry.target.id == user.id:
+                    reason = entry.reason
+                    moderator = entry.user
+                    break
+        except discord.errors.Forbidden:
+            pass
 
-            em = green_embed(
-                title="Member Unbanned",
-                timestamp=True,
-            )
+        lines = [f"> **User:** {_format_user(user)}"]
+        if moderator is not None:
+            lines.append(f"> **Moderator:** {_format_user(moderator)}")
+        lines.append(f"> **Reason:** {reason or 'No reason provided'}")
 
-            em.add_field(
-                name="Reason", value=reason or "No reason provided", inline=False
-            )
-            em.set_author(name=user, icon_url=user.avatar.url if user.avatar else None)
-            em.set_footer(text=f"User ID: {user.id}")
+        em = green_embed(
+            title="Member Unbanned",
+            description="\n".join(lines),
+            timestamp=True,
+        )
+        em.set_author(name=str(user), icon_url=_avatar_url(user))
+        em.set_footer(text=f"User ID: {user.id}")
 
-            await self.bot.send_log(channel, embed=em)
+        await self.bot.send_log(channel, embed=em)
 
     @Cog.listener(name="on_member_join")
     async def send_join_log(self, member: discord.Member):
-        channel = await self.get_logs_channel(member.guild.id)
-        should_log_all = await self.check_log_enabled(member.guild.id, "all")
-        should_log_joins = await self.check_log_enabled(member.guild.id, "joins")
-
+        channel = await self._is_enabled(member.guild.id, "joins")
         if not channel:
             return
 
-        if should_log_all or should_log_joins:
-            em = green_embed(
-                description=f"{member.mention} {escape_markdown(str(member))}",
-                timestamp=True,
-            )
-            em.set_author(
-                name="Member Joined!",
-                icon_url=member.avatar.url if member.avatar else None,
-            )
-            em.set_footer(text=f"ID: {member.id}")
-            em.set_thumbnail(url=member.avatar.url if member.avatar else None)
-            em.add_field(
-                name="Account Age",
-                value=format_timespan(
-                    (
-                        datetime.datetime.now(datetime.timezone.utc)
-                        - member.created_at.replace(tzinfo=datetime.timezone.utc)
-                    ).total_seconds()
-                ),
-                inline=False,
-            )
-            em.add_field(name="Members:", value=member.guild.member_count, inline=False)
+        account_age = format_timespan(
+            max(0.0, (discord.utils.utcnow() - member.created_at).total_seconds())
+        )
+        em = green_embed(
+            title="Member Joined",
+            description=(
+                f"> **Member:** {_format_user(member)}\n"
+                f"> **Account Created:** {format_date(member.created_at)} ({account_age} ago)\n"
+                f"> **Member Count:** {member.guild.member_count}"
+            ),
+            timestamp=True,
+        )
+        em.set_author(name=str(member), icon_url=_avatar_url(member))
+        em.set_thumbnail(url=_avatar_url(member))
+        em.set_footer(text=f"User ID: {member.id}")
 
-            await self.bot.send_log(channel, embed=em)
+        await self.bot.send_log(channel, embed=em)
 
     @Cog.listener()
     async def on_member_remove(self, member: discord.Member):
@@ -345,21 +425,18 @@ class GuildLogs(Cog):
         if isinstance(kicker, discord.User):
             kicker = member.guild.get_member(kicker.id) or kicker
 
-        channel = await self.get_logs_channel(member.guild.id)
-        should_log_all = await self.check_log_enabled(member.guild.id, "all")
-        should_log_mod = await self.check_log_enabled(member.guild.id, "mod")
-
-        if channel and (should_log_all or should_log_mod):
+        channel = await self._is_enabled(member.guild.id, "mod")
+        if channel:
             em = red_embed(
                 title="<:danger:1268855303768903733> Member Kicked",
-                description=f"{member.mention} was kicked by {kicker.mention}",
+                description=(
+                    f"> **Member:** {_format_user(member)}\n"
+                    f"> **Moderator:** {_format_user(kicker)}"
+                ),
                 timestamp=True,
             )
-            em.set_author(
-                name=member,
-                icon_url=member.avatar.url if member.avatar else None,
-            )
-            em.set_footer(text=f"ID: {member.id}")
+            em.set_author(name=str(member), icon_url=_avatar_url(member))
+            em.set_footer(text=f"User ID: {member.id}")
 
             await self.bot.send_log(channel, embed=em)
 
@@ -375,117 +452,96 @@ class GuildLogs(Cog):
             self.recent_kicks[guild_id].discard(member_id)
 
     async def handle_leave(self, member: discord.Member):
-        channel = await self.get_logs_channel(member.guild.id)
-        should_log_all = await self.check_log_enabled(member.guild.id, "all")
-        should_log_joins = await self.check_log_enabled(member.guild.id, "joins")
-
+        channel = await self._is_enabled(member.guild.id, "joins")
         if not channel:
             return
 
-        if should_log_all or should_log_joins:
-            em = red_embed(
-                description=f"{member.mention} {escape_markdown(str(member))}",
-                timestamp=True,
-            )
-            em.set_author(
-                name="Member Left!",
-                icon_url=member.avatar.url if member.avatar else None,
-            )
-            em.set_footer(text=f"ID: {member.id}")
-            em.set_thumbnail(url=member.avatar.url if member.avatar else None)
+        role_mentions = [
+            role.mention for role in reversed(member.roles) if not role.is_default()
+        ]
+        roles_text = (
+            _truncate(" ".join(role_mentions), 1024) if role_mentions else "No roles"
+        )
 
-            roles = ""
-            for role in member.roles[::-1]:
-                if len(roles) > 500:
-                    roles += "and more roles..."
-                    break
-                if str(role) != "@everyone":
-                    roles += f"{role.mention} "
-            if len(roles) == 0:
-                roles = "No roles."
+        em = red_embed(
+            title="Member Left",
+            description=(
+                f"> **Member:** {_format_user(member)}\n"
+                f"> **Joined:** {format_date(member.joined_at) if member.joined_at else 'Unknown'}\n"
+                f"> **Member Count:** {member.guild.member_count}"
+            ),
+            timestamp=True,
+        )
+        em.add_field(
+            name=f"Roles ({len(role_mentions)})", value=roles_text, inline=False
+        )
+        em.set_author(name=str(member), icon_url=_avatar_url(member))
+        em.set_thumbnail(url=_avatar_url(member))
+        em.set_footer(text=f"User ID: {member.id}")
 
-            em.add_field(
-                name="Joined:",
-                value=format_date(member.joined_at) if member.joined_at else "Unknown",
-                inline=False,
-            )
-            em.add_field(name="Roles:", value=roles, inline=False)
-            em.add_field(name="Members:", value=member.guild.member_count, inline=False)
-            await self.bot.send_log(channel, embed=em)
+        await self.bot.send_log(channel, embed=em)
 
     @Cog.listener(name="on_member_update")
     async def member_role_update(self, before: discord.Member, after: discord.Member):
-        channel = await self.get_logs_channel(before.guild.id)
-        should_log_all = await self.check_log_enabled(before.guild.id, "all")
-        should_log_member = await self.check_log_enabled(before.guild.id, "member")
-        roles = []
-        role_text = ""
-
-        if not channel:
-            return
-
         if before.roles == after.roles:
             return
 
-        if len(before.roles) > len(after.roles):
-            for e in before.roles:
-                if e not in after.roles:
-                    roles.append(e)
+        channel = await self._is_enabled(before.guild.id, "member")
+        if not channel:
+            return
 
-        else:
-            for e in after.roles:
-                if e not in before.roles:
-                    roles.append(e)
+        before_set = set(before.roles)
+        after_set = set(after.roles)
+        added = [r for r in after.roles if r not in before_set]
+        removed = [r for r in before.roles if r not in after_set]
+        if not added and not removed:
+            return
 
-        for role in roles:
-            role_text += f"{role.mention} "
-        role_text = role_text.rstrip()
+        lines = [f"> **Member:** {_format_user(after)}"]
+        if added:
+            lines.append(f"> **Added:** {_format_mentions(added)}")
+        if removed:
+            lines.append(f"> **Removed:** {_format_mentions(removed)}")
 
-        if should_log_all or should_log_member:
-            em = await guild_embed(
-                self.bot.db,
-                before.guild.id,
-                description=f"Role{'s' if len(roles) > 1 else ''} {role_text} "
-                f"{'were' if len(roles) > 1 else 'was'} "
-                f"{'added to' if len(before.roles) < len(after.roles) else 'removed from'} "
-                f"{after.mention}",
-                timestamp=True,
-            )
-            em.set_author(
-                name=after,
-                icon_url=after.display_avatar.url if after.display_avatar else None,
-            )
-            em.set_footer(text=f"ID: {after.id}")
+        em = await guild_embed(
+            self.bot.db,
+            before.guild.id,
+            title="Member Roles Updated",
+            description="\n".join(lines),
+            timestamp=True,
+        )
+        em.set_author(name=str(after), icon_url=_avatar_url(after))
+        em.set_footer(text=f"User ID: {after.id}")
 
-            await self.bot.send_log(channel, embed=em)
+        await self.bot.send_log(channel, embed=em)
 
     @Cog.listener(name="on_member_update")
     async def member_nickname_update(
         self, before: discord.Member, after: discord.Member
     ):
-        channel = await self.get_logs_channel(before.guild.id)
-        should_log_all = await self.check_log_enabled(before.guild.id, "all")
-        should_log_member = await self.check_log_enabled(before.guild.id, "member")
-
-        if not channel:
-            return
-
         if before.nick == after.nick:
             return
 
-        if should_log_all or should_log_member:
-            em = orange_embed(
-                title="Nickname Updated",
-                description=f"`{before.nick}` ➜ `{after.nick}`",
-                timestamp=True,
-            )
-            em.set_author(
-                name=after,
-                icon_url=after.display_avatar.url if after.display_avatar else None,
-            )
-            em.set_footer(text=f"ID: {after.id}")
+        channel = await self._is_enabled(before.guild.id, "member")
+        if not channel:
+            return
 
-            await self.bot.send_log(channel, embed=em)
+        before_nick = escape_markdown(before.nick) if before.nick else "*None*"
+        after_nick = escape_markdown(after.nick) if after.nick else "*None*"
+
+        em = orange_embed(
+            title="Nickname Updated",
+            description=(
+                f"> **Member:** {_format_user(after)}\n"
+                f"> **Before:** {before_nick}\n"
+                f"> **After:** {after_nick}"
+            ),
+            timestamp=True,
+        )
+        em.set_author(name=str(after), icon_url=_avatar_url(after))
+        em.set_footer(text=f"User ID: {after.id}")
+
+        await self.bot.send_log(channel, embed=em)
 
     @Cog.listener()
     async def on_voice_state_update(
@@ -497,260 +553,274 @@ class GuildLogs(Cog):
         if before.channel == after.channel:
             return
 
-        channel = await self.get_logs_channel(member.guild.id)
-        should_log_all = await self.check_log_enabled(member.guild.id, "all")
-        should_log_voice = await self.check_log_enabled(member.guild.id, "voice")
-
+        channel = await self._is_enabled(member.guild.id, "voice")
         if not channel:
             return
 
-        if should_log_all or should_log_voice:
-            em = discord.Embed(
-                title="Voice State Update", timestamp=datetime.datetime.now()
+        if before.channel is None and after.channel is not None:
+            em = green_embed(
+                title="Voice Channel Joined",
+                description=(
+                    f"> **Member:** {_format_user(member)}\n"
+                    f"> **Channel:** {after.channel.mention}"
+                ),
+                timestamp=True,
             )
-            em.set_author(
-                name=member, icon_url=member.avatar.url if member.avatar else None
+        elif after.channel is None and before.channel is not None:
+            em = red_embed(
+                title="Voice Channel Left",
+                description=(
+                    f"> **Member:** {_format_user(member)}\n"
+                    f"> **Channel:** {before.channel.mention}"
+                ),
+                timestamp=True,
             )
-            em.set_footer(text=f"ID: {member.id}")
+        else:
+            before_mention = before.channel.mention if before.channel else "Unknown"
+            after_mention = after.channel.mention if after.channel else "Unknown"
+            em = orange_embed(
+                title="Voice Channel Moved",
+                description=(
+                    f"> **Member:** {_format_user(member)}\n"
+                    f"> **From:** {before_mention}\n"
+                    f"> **To:** {after_mention}"
+                ),
+                timestamp=True,
+            )
 
-            if before.channel is None:
-                em.description = (
-                    f"{member.mention} joined voice channel {after.channel.mention}"  # type: ignore
-                )
-                em.color = 0x57F287
+        em.set_author(name=str(member), icon_url=_avatar_url(member))
+        em.set_footer(text=f"User ID: {member.id}")
 
-            elif after.channel is None:
-                em.description = (
-                    f"{member.mention} left voice channel {before.channel.mention}"
-                )
-                em.color = 0xED4245
-
-            else:
-                em.description = f"{member.mention} moved from {before.channel.mention} to {after.channel.mention}"
-                em.color = 0xFAA61A
-
-            await self.bot.send_log(channel, embed=em)
+        await self.bot.send_log(channel, embed=em)
 
     @Cog.listener()
     async def on_guild_role_create(self, role: discord.Role):
-        channel = await self.get_logs_channel(role.guild.id)
-        should_log_all = await self.check_log_enabled(role.guild.id, "all")
-        should_log_role = await self.check_log_enabled(role.guild.id, "roles")
-
+        channel = await self._is_enabled(role.guild.id, "roles")
         if not channel:
             return
 
-        if should_log_all or should_log_role:
-            em = green_embed(
-                title="Role Created",
-                description=role.mention,
-                timestamp=True,
-            )
-            em.add_field(name="Name", value=role.name, inline=False)
-            em.add_field(name="Color", value=role.color, inline=False)
-            em.set_footer(text=f"Role ID: {role.id}")
+        em = green_embed(
+            title="Role Created",
+            description=(
+                f"> **Role:** {role.mention} (`{role.id}`)\n"
+                f"> **Name:** {escape_markdown(role.name)}\n"
+                f"> **Color:** `{role.color}`\n"
+                f"> **Hoisted:** `{role.hoist}` · **Mentionable:** `{role.mentionable}`"
+            ),
+            timestamp=True,
+        )
+        em.set_footer(text=f"Role ID: {role.id}")
 
-            await self.bot.send_log(channel, embed=em)
+        await self.bot.send_log(channel, embed=em)
 
     @Cog.listener()
     async def on_guild_role_delete(self, role: discord.Role):
-        channel = await self.get_logs_channel(role.guild.id)
-        should_log_all = await self.check_log_enabled(role.guild.id, "all")
-        should_log_role = await self.check_log_enabled(role.guild.id, "roles")
-
+        channel = await self._is_enabled(role.guild.id, "roles")
         if not channel:
             return
 
-        if should_log_all or should_log_role:
-            em = red_embed(
-                title="Role Deleted",
-                timestamp=True,
-            )
-            em.add_field(name="Name", value=role.name, inline=False)
-            em.add_field(name="Color", value=role.color, inline=False)
-            em.set_footer(text=f"Role ID: {role.id}")
+        em = red_embed(
+            title="Role Deleted",
+            description=(
+                f"> **Name:** {escape_markdown(role.name)}\n"
+                f"> **Color:** `{role.color}`\n"
+                f"> **Role ID:** `{role.id}`"
+            ),
+            timestamp=True,
+        )
+        em.set_footer(text=f"Role ID: {role.id}")
 
-            await self.bot.send_log(channel, embed=em)
+        await self.bot.send_log(channel, embed=em)
 
     @Cog.listener(name="on_guild_role_update")
     async def guild_role_update(self, before: discord.Role, after: discord.Role):
-        channel = await self.get_logs_channel(before.guild.id)
-        should_log_all = await self.check_log_enabled(before.guild.id, "all")
-        should_log_role = await self.check_log_enabled(before.guild.id, "roles")
-
+        channel = await self._is_enabled(before.guild.id, "roles")
         if not channel:
             return
 
-        if before.position - after.position in [1, -1]:
-            return
+        em = orange_embed(
+            title="Role Updated",
+            description=f"> **Role:** {after.mention} (`{after.id}`)",
+            timestamp=True,
+        )
 
-        if should_log_all or should_log_role:
-            em = orange_embed(
-                title="Role Updated",
-                description=after.mention,
-                timestamp=True,
+        if before.name != after.name:
+            em.add_field(
+                name="Name",
+                value=f"`{before.name}` ➜ `{after.name}`",
+                inline=False,
             )
 
-            if before.name != after.name:
-                em.add_field(
-                    name="Name", value=f"{before.name} ➜ {after.name}", inline=False
-                )
+        if before.color != after.color:
+            em.add_field(
+                name="Color",
+                value=f"`{before.color}` ➜ `{after.color}`",
+                inline=False,
+            )
 
-            if before.color != after.color:
-                em.add_field(
-                    name="Color", value=f"{before.color} ➜ {after.color}", inline=False
-                )
+        if before.hoist != after.hoist:
+            em.add_field(
+                name="Hoisted",
+                value=f"`{before.hoist}` ➜ `{after.hoist}`",
+                inline=False,
+            )
 
-            if before.hoist != after.hoist:
+        if before.mentionable != after.mentionable:
+            em.add_field(
+                name="Mentionable",
+                value=f"`{before.mentionable}` ➜ `{after.mentionable}`",
+                inline=False,
+            )
+
+        # Ignore single-step position shifts when nothing else changed to avoid noise.
+        if before.position != after.position and (
+            abs(before.position - after.position) > 1 or em.fields
+        ):
+            em.add_field(
+                name="Position",
+                value=f"`{before.position}` ➜ `{after.position}`",
+                inline=False,
+            )
+
+        if before.permissions != after.permissions:
+            before_perms = dict(before.permissions)
+            after_perms = dict(after.permissions)
+            perm_lines = [
+                f"**{name.replace('_', ' ').title()}:** `{before_perms[name]}` ➜ `{after_perms[name]}`"
+                for name in before_perms
+                if before_perms[name] != after_perms[name]
+            ]
+            if perm_lines:
                 em.add_field(
-                    name="Hoisted",
-                    value=f"{before.hoist} ➜ {after.hoist}",
+                    name="Permissions",
+                    value=_truncate("\n".join(perm_lines), 1024),
                     inline=False,
                 )
 
-            if before.mentionable != after.mentionable:
-                em.add_field(
-                    name="Mentionable",
-                    value=f"{before.mentionable} ➜ {after.mentionable}",
-                    inline=False,
-                )
+        if not em.fields:
+            return
 
-            if before.position != after.position:
-                em.add_field(
-                    name="Position",
-                    value=f"{before.position} ➜ {after.position}",
-                    inline=False,
-                )
-
-            if before.permissions != after.permissions:
-                all_perms = ""
-
-                before_perms = {}
-                after_perms = {}
-
-                for b, B in before.permissions:
-                    before_perms.update({b: B})
-
-                for a, A in after.permissions:
-                    after_perms.update({a: A})
-
-                for g in before_perms:
-                    if before_perms[g] != after_perms[g]:
-                        all_perms += f"**{' '.join(g.split('_')).title()}:** {before_perms[g]} ➜ {after_perms[g]}\n"
-
-                em.add_field(name="Permissions", value=all_perms, inline=False)
-
-            em.set_footer(text=f"Role ID: {before.id}")
-            await self.bot.send_log(channel, embed=em)
+        em.set_footer(text=f"Role ID: {before.id}")
+        await self.bot.send_log(channel, embed=em)
 
     @Cog.listener(name="on_guild_update")
     async def guild_update_log(self, before: discord.Guild, after: discord.Guild):
-        channel = await self.get_logs_channel(before.id)
-        should_log_all = await self.check_log_enabled(before.id, "all")
-        should_log_guild = await self.check_log_enabled(before.id, "guild")
-
+        channel = await self._is_enabled(before.id, "guild")
         if not channel:
             return
 
-        if should_log_all or should_log_guild:
-            em = orange_embed(
-                title="Server Updated",
-                timestamp=True,
+        em = orange_embed(
+            title="Server Updated",
+            timestamp=True,
+        )
+        em.set_author(name=after.name, icon_url=_guild_icon(after))
+        em.set_footer(text=f"Server ID: {after.id}")
+
+        if before.afk_channel != after.afk_channel:
+            em.add_field(
+                name="AFK Channel",
+                value=f"`{before.afk_channel}` ➜ `{after.afk_channel}`",
+                inline=False,
             )
 
-            em.set_author(name=after, icon_url=after.icon.url if after.icon else None)
-            em.set_footer(text=f"ID: {after.id}")
+        if before.afk_timeout != after.afk_timeout:
+            em.add_field(
+                name="AFK Timeout",
+                value=f"`{format_timespan(before.afk_timeout)}` ➜ `{format_timespan(after.afk_timeout)}`",
+                inline=False,
+            )
 
-            if before.afk_channel != after.afk_channel:
-                em.add_field(
-                    name="AFK Channel",
-                    value=f"`{before.afk_channel}` ➜ `{after.afk_channel}`",
-                    inline=False,
-                )
+        if before.banner != after.banner:
+            em.add_field(
+                name="Banner",
+                value=(
+                    f"{'`None`' if before.banner is None else f'[Before]({before.banner.url})'} ➜ "
+                    f"{'`None`' if after.banner is None else f'[After]({after.banner.url})'}"
+                ),
+                inline=False,
+            )
 
-            if before.afk_timeout != after.afk_timeout:
-                em.add_field(
-                    name="AFK Timeout",
-                    value=f"`{format_timespan(before.afk_timeout)}` ➜ `{format_timespan(after.afk_timeout)}`",
-                    inline=False,
-                )
+        if before.default_notifications != after.default_notifications:
+            em.add_field(
+                name="Default Notifications",
+                value=f"`{_format_enum(before.default_notifications)}` ➜ `{_format_enum(after.default_notifications)}`",
+                inline=False,
+            )
 
-            if before.banner != after.banner:
-                em.add_field(
-                    name="Banner Updated!",
-                    value=f"{'`None`' if before.banner is None else '[`Before`](' + str(before.banner.url) + ')'} ➜ {'`None`' if after.banner is None else '[`After`](' + str(after.banner.url) + ')'}",
-                    inline=False,
-                )
+        if before.description != after.description:
+            em.add_field(
+                name="Description",
+                value=(
+                    f"{_format_text_block(before.description, limit=450)} ➜ "
+                    f"{_format_text_block(after.description, limit=450)}"
+                ),
+                inline=False,
+            )
 
-            if before.default_notifications != after.default_notifications:
-                em.add_field(
-                    name="Default Notifications",
-                    value=f"`{before.default_notifications}` ➜ `{after.default_notifications}`",
-                    inline=False,
-                )
+        if before.icon != after.icon:
+            em.add_field(
+                name="Icon",
+                value=(
+                    f"{'`None`' if before.icon is None else f'[Before]({before.icon.url})'} ➜ "
+                    f"{'`None`' if after.icon is None else f'[After]({after.icon.url})'}"
+                ),
+                inline=False,
+            )
 
-            if before.description != after.description:
-                em.add_field(
-                    name="Description",
-                    value=f"```{before.description}``` ➜ ```{after.description}```",
-                    inline=False,
-                )
+        if before.mfa_level != after.mfa_level:
+            em.add_field(
+                name="2FA Requirement",
+                value=f"`{before.mfa_level == 1}` ➜ `{after.mfa_level == 1}`",
+                inline=False,
+            )
 
-            if before.icon != after.icon:
-                em.add_field(
-                    name="Icon",
-                    value=f"{'`None`' if before.icon is None else '[`Before`](' + str(before.icon.url) + ')'} ➜ {'`None`' if after.icon is None else '[`After`](' + str(after.icon.url) + ')'}",
-                    inline=False,
-                )
+        if before.name != after.name:
+            em.add_field(
+                name="Name", value=f"`{before.name}` ➜ `{after.name}`", inline=False
+            )
 
-            if before.mfa_level != after.mfa_level:
-                em.add_field(
-                    name="2FA Requirement",
-                    value=f"`{'True' if before.mfa_level == 1 else 'False'}` ➜ `{'True' if after.mfa_level == 1 else 'False'}`",
-                    inline=False,
-                )
+        if before.owner != after.owner:
+            em.add_field(
+                name="Owner",
+                value=f"{_format_user(before.owner)} ➜ {_format_user(after.owner)}",
+                inline=False,
+            )
 
-            if before.name != after.name:
-                em.add_field(
-                    name="Name", value=f"`{before.name}` ➜ `{after.name}`", inline=False
-                )
+        if before.public_updates_channel != after.public_updates_channel:
+            em.add_field(
+                name="Community Updates Channel",
+                value=f"`{before.public_updates_channel}` ➜ `{after.public_updates_channel}`",
+                inline=False,
+            )
 
-            if before.owner != after.owner:
-                em.add_field(
-                    name="Owner",
-                    value=f"`{before.owner}` ➜ `{after.owner}`",
-                    inline=False,
-                )
+        if before.rules_channel != after.rules_channel:
+            em.add_field(
+                name="Rules Channel",
+                value=f"`{before.rules_channel}` ➜ `{after.rules_channel}`",
+                inline=False,
+            )
 
-            if before.public_updates_channel != after.public_updates_channel:
-                em.add_field(
-                    name="New Community Updates Channel",
-                    value=f"`{before.public_updates_channel}` ➜ `{after.public_updates_channel}`",
-                    inline=False,
-                )
+        if before.splash != after.splash:
+            em.add_field(
+                name="Invite Splash",
+                value=(
+                    f"{'`None`' if before.splash is None else f'[Before]({before.splash.url})'} ➜ "
+                    f"{'`None`' if after.splash is None else f'[After]({after.splash.url})'}"
+                ),
+                inline=False,
+            )
 
-            if before.rules_channel != after.rules_channel:
-                em.add_field(
-                    name="Rules Channel",
-                    value=f"`{before.rules_channel}` ➜ `{after.rules_channel}`",
-                    inline=False,
-                )
+        if before.system_channel != after.system_channel:
+            em.add_field(
+                name="System Channel",
+                value=f"`{before.system_channel}` ➜ `{after.system_channel}`",
+                inline=False,
+            )
 
-            if before.splash != after.splash:
-                em.add_field(
-                    name="Invite Splash Banner",
-                    value=f"{'`None`' if before.splash is None else '[`Before`](' + str(before.splash.url) + ')'} ➜ {'`None`' if after.splash is None else '[`After`](' + str(after.splash.url) + ')'}",
-                    inline=False,
-                )
+        if not em.fields:
+            return
 
-            if before.system_channel != after.system_channel:
-                em.add_field(
-                    name="System Channel",
-                    value=f"`{before.system_channel}` ➜ `{after.system_channel}`",
-                    inline=False,
-                )
-
-            await self.bot.send_log(channel, embed=em)
+        await self.bot.send_log(channel, embed=em)
 
     @Cog.listener()
     async def on_guild_emojis_update(
@@ -759,11 +829,8 @@ class GuildLogs(Cog):
         before: Sequence[discord.Emoji],
         after: Sequence[discord.Emoji],
     ):
-        channel = await self.get_logs_channel(guild.id)
-        if not channel or not (
-            await self.check_log_enabled(guild.id, "all")
-            or await self.check_log_enabled(guild.id, "guild")
-        ):
+        channel = await self._is_enabled(guild.id, "guild")
+        if not channel:
             return
 
         before_by_id = {emoji.id: emoji for emoji in before}
@@ -776,21 +843,22 @@ class GuildLogs(Cog):
                 continue
 
             if old is None:
-                title = "Emoji Created"
+                em = green_embed(title="Emoji Created", timestamp=True)
             elif new is None:
-                title = "Emoji Deleted"
+                em = red_embed(title="Emoji Deleted", timestamp=True)
             else:
-                title = "Emoji Updated"
+                em = orange_embed(title="Emoji Updated", timestamp=True)
 
-            em = orange_embed(title=title, timestamp=True)
             em.description = (
-                f"> **Emoji:** {emoji}\n"
-                f"> **Emoji ID:** {emoji.id}\n"
-                f"> **Guild ID:** {guild.id}\n"
+                f"> **Emoji:** {emoji} (`:{emoji.name}:`)\n"
+                f"> **Emoji ID:** `{emoji.id}`\n"
                 f"> **Created by:** {emoji.user or 'Unknown'}\n"
                 f"> **Created at:** {format_date(emoji.created_at)}\n"
-                f"> **URL:** [Click here]({emoji.url})"
+                f"> **URL:** [View Image]({emoji.url})"
             )
+            em.set_thumbnail(url=emoji.url)
+            em.set_footer(text=f"Emoji ID: {emoji.id}")
+
             if old is not None and new is not None:
                 changes = (
                     ("Name", "name"),
@@ -805,7 +873,7 @@ class GuildLogs(Cog):
                     if old_value != new_value:
                         em.add_field(
                             name=label,
-                            value=f"{old_value} ➜ {new_value}",
+                            value=f"`{old_value}` ➜ `{new_value}`",
                             inline=False,
                         )
             await self.bot.send_log(channel, embed=em)
@@ -817,11 +885,8 @@ class GuildLogs(Cog):
         before: Sequence[discord.GuildSticker],
         after: Sequence[discord.GuildSticker],
     ):
-        channel = await self.get_logs_channel(guild.id)
-        if not channel or not (
-            await self.check_log_enabled(guild.id, "all")
-            or await self.check_log_enabled(guild.id, "guild")
-        ):
+        channel = await self._is_enabled(guild.id, "guild")
+        if not channel:
             return
 
         before_by_id = {sticker.id: sticker for sticker in before}
@@ -834,22 +899,23 @@ class GuildLogs(Cog):
                 continue
 
             if old is None:
-                title = "Sticker Created"
+                em = green_embed(title="Sticker Created", timestamp=True)
             elif new is None:
-                title = "Sticker Deleted"
+                em = red_embed(title="Sticker Deleted", timestamp=True)
             else:
-                title = "Sticker Updated"
+                em = orange_embed(title="Sticker Updated", timestamp=True)
 
-            em = orange_embed(title=title, timestamp=True)
             em.description = (
-                f"> **Sticker:** {sticker.name}\n"
-                f"> **Sticker ID:** {sticker.id}\n"
-                f"> **Guild ID:** {guild.id}\n"
-                f"> **Format:** {sticker.format}\n"
+                f"> **Sticker:** {escape_markdown(sticker.name)}\n"
+                f"> **Sticker ID:** `{sticker.id}`\n"
+                f"> **Format:** `{_format_enum(sticker.format)}`\n"
                 f"> **Created by:** {sticker.user or 'Unknown'}\n"
                 f"> **Created at:** {format_date(sticker.created_at)}\n"
-                f"> **URL:** [Click here]({sticker.url})"
+                f"> **URL:** [View Sticker]({sticker.url})"
             )
+            em.set_thumbnail(url=sticker.url)
+            em.set_footer(text=f"Sticker ID: {sticker.id}")
+
             if old is not None and new is not None:
                 changes = (
                     ("Name", "name"),
@@ -863,448 +929,388 @@ class GuildLogs(Cog):
                     if old_value != new_value:
                         em.add_field(
                             name=label,
-                            value=f"{old_value} ➜ {new_value}",
+                            value=f"`{old_value}` ➜ `{new_value}`",
                             inline=False,
                         )
             await self.bot.send_log(channel, embed=em)
 
     @Cog.listener()
     async def on_guild_channel_create(self, channel: discord.abc.GuildChannel):
-        log_channel = await self.get_logs_channel(channel.guild.id)
-        should_log_all = await self.check_log_enabled(channel.guild.id, "all")
-        should_log_guild = await self.check_log_enabled(channel.guild.id, "guild")
-
+        log_channel = await self._is_enabled(channel.guild.id, "guild")
         if not log_channel:
             return
 
-        if should_log_all or should_log_guild:
-            em = green_embed(
-                title="Channel Created",
-                description=channel.mention,
-                timestamp=True,
-            )
-            em.set_author(
-                name=channel.guild,
-                icon_url=(
-                    channel.guild.icon.url
-                    if channel.guild.icon is not None
-                    else "https://cdn.discordapp.com/embed/avatars/1.png"
-                ),
-            )
-            em.set_footer(text=f"ID: {channel.id}")
+        title = (
+            "Category Created"
+            if isinstance(channel, discord.CategoryChannel)
+            else "Channel Created"
+        )
+        em = green_embed(
+            title=title,
+            description=(
+                f"> **Channel:** {channel.mention} (`{channel.id}`)\n"
+                f"> **Type:** `{_format_enum(channel.type)}`\n"
+                f"> **Category:** {channel.category.name if channel.category else 'None'}"
+            ),
+            timestamp=True,
+        )
+        em.set_author(name=channel.guild.name, icon_url=_guild_icon(channel.guild))
+        em.set_footer(text=f"Channel ID: {channel.id}")
 
-            if isinstance(log_channel, discord.TextChannel):
-                await self.bot.send_log(log_channel, embed=em)
+        await self.bot.send_log(log_channel, embed=em)
 
     @Cog.listener()
     async def on_guild_channel_delete(self, channel: discord.abc.GuildChannel):
-        log_channel = await self.get_logs_channel(channel.guild.id)
-        should_log_all = await self.check_log_enabled(channel.guild.id, "all")
-        should_log_guild = await self.check_log_enabled(channel.guild.id, "guild")
-
+        log_channel = await self._is_enabled(channel.guild.id, "guild")
         if not log_channel:
             return
 
-        if should_log_all or should_log_guild:
-            em = red_embed(
-                description=f"> Name: {channel.name}\n> ID: {channel.id}",
-                timestamp=True,
-            )
-            em.set_author(
-                name=channel.guild,
-                icon_url=(
-                    channel.guild.icon.url
-                    if channel.guild.icon is not None
-                    else "https://cdn.discordapp.com/embed/avatars/1.png"
-                ),
-            )
-            em.set_footer(text=f"ID: {channel.id}")
+        title = (
+            "Category Deleted"
+            if isinstance(channel, discord.CategoryChannel)
+            else "Channel Deleted"
+        )
+        em = red_embed(
+            title=title,
+            description=(
+                f"> **Name:** {escape_markdown(channel.name)}\n"
+                f"> **Type:** `{_format_enum(channel.type)}`\n"
+                f"> **Category:** {channel.category.name if channel.category else 'None'}\n"
+                f"> **Channel ID:** `{channel.id}`"
+            ),
+            timestamp=True,
+        )
+        em.set_author(name=channel.guild.name, icon_url=_guild_icon(channel.guild))
+        em.set_footer(text=f"Channel ID: {channel.id}")
 
-            if isinstance(channel, discord.CategoryChannel):
-                em.title = "Category Deleted"
-            else:
-                em.title = "Channel Deleted"
-
-            if isinstance(log_channel, discord.TextChannel):
-                await self.bot.send_log(log_channel, embed=em)
+        await self.bot.send_log(log_channel, embed=em)
 
     @Cog.listener()
-    async def on_guild_channel_update(self, before, after):
-        if before.position - after.position in [1, -1]:
-            return
-
-        channel = await self.get_logs_channel(before.guild.id)
-        should_log_all = await self.check_log_enabled(before.guild.id, "all")
-        should_log_guild = await self.check_log_enabled(before.guild.id, "guild")
-
+    async def on_guild_channel_update(
+        self,
+        before: discord.abc.GuildChannel,
+        after: discord.abc.GuildChannel,
+    ):
+        channel = await self._is_enabled(before.guild.id, "guild")
         if not channel:
             return
 
-        if should_log_all or should_log_guild:
-            em = orange_embed(
-                title="Channel Updated",
-                description=after.mention,
-                timestamp=True,
-            )
-            em.set_author(
-                name=after.guild,
-                icon_url=(
-                    after.guild.icon.url
-                    if after.guild.icon is not None
-                    else "https://cdn.discordapp.com/embed/avatars/1.png"
-                ),
-            )
-            em.set_footer(text=f"ID: {after.id}")
+        em = orange_embed(
+            title="Channel Updated",
+            description=f"> **Channel:** {after.mention} (`{after.id}`)",
+            timestamp=True,
+        )
+        em.set_author(name=after.guild.name, icon_url=_guild_icon(after.guild))
+        em.set_footer(text=f"Channel ID: {after.id}")
 
-            if before.name != after.name:
+        if before.name != after.name:
+            em.add_field(
+                name="Name",
+                value=f"`{before.name}` ➜ `{after.name}`",
+                inline=False,
+            )
+        if before.category != after.category:
+            em.add_field(
+                name="Category",
+                value=f"`{before.category}` ➜ `{after.category}`",
+                inline=False,
+            )
+        if before.permissions_synced != after.permissions_synced:
+            em.add_field(
+                name="Permissions Synced",
+                value=f"`{before.permissions_synced}` ➜ `{after.permissions_synced}`",
+                inline=False,
+            )
+        if before.position != after.position and (
+            abs(before.position - after.position) > 1 or em.fields
+        ):
+            em.add_field(
+                name="Position",
+                value=f"`{before.position}` ➜ `{after.position}`",
+                inline=False,
+            )
+        if isinstance(before, discord.TextChannel) and isinstance(
+            after, discord.TextChannel
+        ):
+            if before.topic != after.topic:
                 em.add_field(
-                    name="Name:",
-                    value=f"`{before.name}` ➜ `{after.name}`",
+                    name="Topic",
+                    value=(
+                        f"{_format_text_block(before.topic, limit=450)} ➜ "
+                        f"{_format_text_block(after.topic, limit=450)}"
+                    ),
                     inline=False,
                 )
-            if before.category != after.category:
+            if before.slowmode_delay != after.slowmode_delay:
                 em.add_field(
-                    name="Category:",
-                    value=f"`{before.category}` ➜ `{after.category}`",
-                    inline=False,
-                )
-            if before.permissions_synced != after.permissions_synced:
-                em.add_field(
-                    name="Permissions Synced:",
-                    value=f"`{before.permissions_synced}` ➜ `{after.permissions_synced}`",
-                    inline=False,
-                )
-            if before.position != after.position:
-                em.add_field(
-                    name="Position Changed:",
-                    value=f"`{before.position}` ➜ `{after.position}`",
-                    inline=False,
-                )
-            if isinstance(before, discord.TextChannel) and before.topic != after.topic:
-                em.add_field(
-                    name="Topic Updated:",
-                    value=f"```{before.topic}``` ➜ ```{after.topic}```",
-                    inline=False,
-                )
-            if (
-                isinstance(before, discord.TextChannel)
-                and before.slowmode_delay != after.slowmode_delay
-            ):
-                em.add_field(
-                    name="Slowmode Changed:",
+                    name="Slowmode",
                     value=f"`{format_timespan(before.slowmode_delay)}` ➜ `{format_timespan(after.slowmode_delay)}`",
                     inline=False,
                 )
-            if (
-                isinstance(before, discord.TextChannel)
-                and before.is_nsfw() != after.is_nsfw()
-            ):
+            if before.is_nsfw() != after.is_nsfw():
                 em.add_field(
-                    name="NSFW Channel:",
+                    name="NSFW",
                     value=f"`{before.is_nsfw()}` ➜ `{after.is_nsfw()}`",
                     inline=False,
                 )
-            if (
-                isinstance(before, discord.TextChannel)
-                and before.is_news() != after.is_news()
-            ):
+            if before.is_news() != after.is_news():
                 em.add_field(
-                    name="Announcement Channel:",
+                    name="Announcement Channel",
                     value=f"`{before.is_news()}` ➜ `{after.is_news()}`",
                     inline=False,
                 )
 
-            if em.fields:
-                await self.bot.send_log(channel, embed=em)
+        if em.fields:
+            await self.bot.send_log(channel, embed=em)
 
     @Cog.listener()
     async def on_integration_create(self, integration: discord.Integration):
-        channel = await self.get_logs_channel(integration.guild.id)
-        should_log_all = await self.check_log_enabled(integration.guild.id, "all")
-        should_log_integrations = await self.check_log_enabled(
-            integration.guild.id, "integrations"
-        )
-
+        channel = await self._is_enabled(integration.guild.id, "integrations")
         if not channel:
             return
 
-        if should_log_all or should_log_integrations:
-            em = green_embed(
-                title="Integration Created",
-                timestamp=True,
-            )
-
-            em.description = f"""
-> **ID:** {integration.id}
-> **Name:** {integration.name}
-> **Type:** {integration.type}
-> **Enabled**: {integration.enabled}
-> **Created by:** {integration.user}
-        """
-
+        em = green_embed(
+            title="Integration Created",
+            description=(
+                f"> **Name:** {escape_markdown(integration.name)}\n"
+                f"> **Type:** `{integration.type}`\n"
+                f"> **Enabled:** `{integration.enabled}`\n"
+                f"> **Added by:** {_format_user(integration.user)}\n"
+                f"> **Integration ID:** `{integration.id}`"
+            ),
+            timestamp=True,
+        )
+        if integration.user is not None:
             em.set_footer(
-                text=integration.user,
-                icon_url=(
-                    integration.user.avatar.url
-                    if integration.user and integration.user.avatar
-                    else None
-                ),
+                text=str(integration.user), icon_url=_avatar_url(integration.user)
             )
+        else:
+            em.set_footer(text=f"Integration ID: {integration.id}")
 
-            await self.bot.send_log(channel, embed=em)
+        await self.bot.send_log(channel, embed=em)
 
     @Cog.listener()
     async def on_integration_update(self, integration: discord.Integration):
-        channel = await self.get_logs_channel(integration.guild.id)
-        should_log_all = await self.check_log_enabled(integration.guild.id, "all")
-        should_log_integrations = await self.check_log_enabled(
-            integration.guild.id, "integrations"
-        )
-
+        channel = await self._is_enabled(integration.guild.id, "integrations")
         if not channel:
             return
 
-        if should_log_all or should_log_integrations:
-            em = orange_embed(
-                title="Integration Updated",
-                timestamp=True,
-            )
-
-            em.description = f"""
-> **ID:** {integration.id}
-> **Name:** {integration.name}
-> **Type:** {integration.type}
-> **Enabled**: {integration.enabled}
-> **Created by:** {integration.user}
-        """
-
+        em = orange_embed(
+            title="Integration Updated",
+            description=(
+                f"> **Name:** {escape_markdown(integration.name)}\n"
+                f"> **Type:** `{integration.type}`\n"
+                f"> **Enabled:** `{integration.enabled}`\n"
+                f"> **User:** {_format_user(integration.user)}\n"
+                f"> **Integration ID:** `{integration.id}`"
+            ),
+            timestamp=True,
+        )
+        if integration.user is not None:
             em.set_footer(
-                text=integration.user,
-                icon_url=(
-                    integration.user.avatar.url
-                    if integration.user and integration.user.avatar
-                    else None
-                ),
+                text=str(integration.user), icon_url=_avatar_url(integration.user)
             )
+        else:
+            em.set_footer(text=f"Integration ID: {integration.id}")
 
-            await self.bot.send_log(channel, embed=em)
+        await self.bot.send_log(channel, embed=em)
 
     @Cog.listener()
     async def on_raw_integration_delete(
         self, payload: discord.RawIntegrationDeleteEvent
     ):
-        guild = self.bot.get_guild(payload.guild_id)
-        channel = await self.get_logs_channel(payload.guild_id)
-        should_log_all = await self.check_log_enabled(payload.guild_id, "all")
-        should_log_integrations = await self.check_log_enabled(
-            payload.guild_id, "integrations"
-        )
-
+        channel = await self._is_enabled(payload.guild_id, "integrations")
         if not channel:
             return
 
-        if should_log_all or should_log_integrations:
-            em = red_embed(
-                title="Integration Deleted",
-                timestamp=True,
-            )
+        guild = self.bot.get_guild(payload.guild_id)
+        em = red_embed(
+            title="Integration Deleted",
+            description=(
+                f"> **Integration ID:** `{payload.integration_id}`\n"
+                f"> **Application ID:** `{payload.application_id or 'None'}`\n"
+                f"> **Server ID:** `{payload.guild_id}`"
+            ),
+            timestamp=True,
+        )
+        if guild is not None:
+            em.set_footer(text=guild.name, icon_url=_guild_icon(guild))
+        else:
+            em.set_footer(text=f"Integration ID: {payload.integration_id}")
 
-            em.description = f"""
-> **Integration ID:** {payload.integration_id}
-> **Application ID:** {payload.application_id}
-> **Guild ID:** {payload.guild_id}
-        """
+        await self.bot.send_log(channel, embed=em)
 
-            if guild:
-                em.set_footer(
-                    text=guild.name,
-                    icon_url=(guild.icon.url if guild.icon else None),
-                )
-
-            await self.bot.send_log(channel, embed=em)
+    def _automod_rule_description(self, rule: discord.AutoModRule) -> str:
+        return (
+            f"> **Rule:** {escape_markdown(rule.name)} (`{rule.id}`)\n"
+            f"> **Creator:** {_format_user(rule.creator) if rule.creator else f'`{rule.creator_id}`'}\n"
+            f"> **Trigger:** `{_format_enum(rule.trigger.type)}`\n"
+            f"> **Actions:** {_format_automod_actions(rule.actions)}\n"
+            f"> **Enabled:** `{rule.enabled}`\n"
+            f"> **Exempt Channels:** {_format_mentions(rule.exempt_channels)}\n"
+            f"> **Exempt Roles:** {_format_mentions(rule.exempt_roles)}"
+        )
 
     @Cog.listener()
     async def on_automod_rule_create(self, rule: discord.AutoModRule):
-        channel = await self.get_logs_channel(rule.guild.id)
-        should_log_all = await self.check_log_enabled(rule.guild.id, "all")
-        should_log_automod = await self.check_log_enabled(rule.guild.id, "automod")
-
+        channel = await self._is_enabled(rule.guild.id, "automod")
         if not channel:
             return
 
-        if should_log_all or should_log_automod:
-            em = green_embed(
-                title="New Automod Rule Created",
-                timestamp=True,
-            )
-            em.description = f"""
-**Name and ID:** {rule.name} ({rule.id})
-**Creator:** {rule.creator} ({rule.creator_id})
-**Trigger(s):** {rule.trigger}
-**Action(s):** {rule.actions}
-**Enabled:** {rule.enabled}
-**Ignored Channels:** {rule.exempt_channels}
-**Ignored Roles:** {rule.exempt_roles}
-            """
-
-            em.set_thumbnail(url=rule.guild.icon.url if rule.guild.icon else None)
-            await self.bot.send_log(channel, embed=em)
+        em = green_embed(
+            title="AutoMod Rule Created",
+            description=self._automod_rule_description(rule),
+            timestamp=True,
+        )
+        em.set_thumbnail(url=_guild_icon(rule.guild))
+        em.set_footer(text=f"Rule ID: {rule.id}")
+        await self.bot.send_log(channel, embed=em)
 
     @Cog.listener()
     async def on_automod_rule_update(self, rule: discord.AutoModRule):
-        channel = await self.get_logs_channel(rule.guild.id)
-        should_log_all = await self.check_log_enabled(rule.guild.id, "all")
-        should_log_automod = await self.check_log_enabled(rule.guild.id, "automod")
-
+        channel = await self._is_enabled(rule.guild.id, "automod")
         if not channel:
             return
 
-        if should_log_all or should_log_automod:
-            em = orange_embed(
-                title="New Automod Rule Updated",
-                timestamp=True,
-            )
-            em.description = f"""
-        **Name and ID:** {rule.name} ({rule.id})
-        **Creator:** {rule.creator} ({rule.creator_id})
-        **Trigger(s):** {rule.trigger}
-        **Action(s):** {rule.actions}
-        **Enabled:** {rule.enabled}
-        **Ignored Channels:** {rule.exempt_channels}
-        **Ignored Roles:** {rule.exempt_roles}
-            """
-
-            em.set_thumbnail(url=rule.guild.icon.url if rule.guild.icon else None)
-            await self.bot.send_log(channel, embed=em)
+        em = orange_embed(
+            title="AutoMod Rule Updated",
+            description=self._automod_rule_description(rule),
+            timestamp=True,
+        )
+        em.set_thumbnail(url=_guild_icon(rule.guild))
+        em.set_footer(text=f"Rule ID: {rule.id}")
+        await self.bot.send_log(channel, embed=em)
 
     @Cog.listener()
     async def on_automod_rule_delete(self, rule: discord.AutoModRule):
-        channel = await self.get_logs_channel(rule.guild.id)
-        should_log_all = await self.check_log_enabled(rule.guild.id, "all")
-        should_log_automod = await self.check_log_enabled(rule.guild.id, "automod")
-
+        channel = await self._is_enabled(rule.guild.id, "automod")
         if not channel:
             return
 
-        if should_log_all or should_log_automod:
-            em = red_embed(
-                title="New Automod Rule Deleted",
-                timestamp=True,
-            )
-            em.description = f"""
-        **Name and ID:** {rule.name} ({rule.id})
-        **Creator:** {rule.creator} ({rule.creator_id})
-        **Trigger(s):** {rule.trigger}
-        **Action(s):** {rule.actions}
-        **Enabled:** {rule.enabled}
-        **Ignored Channels:** {rule.exempt_channels}
-        **Ignored Roles:** {rule.exempt_roles}
-            """
-
-            em.set_thumbnail(url=rule.guild.icon.url if rule.guild.icon else None)
-            await self.bot.send_log(channel, embed=em)
+        em = red_embed(
+            title="AutoMod Rule Deleted",
+            description=self._automod_rule_description(rule),
+            timestamp=True,
+        )
+        em.set_thumbnail(url=_guild_icon(rule.guild))
+        em.set_footer(text=f"Rule ID: {rule.id}")
+        await self.bot.send_log(channel, embed=em)
 
     @Cog.listener()
     async def on_automod_action(self, execution: discord.AutoModAction):
-        channel = await self.get_logs_channel(execution.guild_id)
-        should_log_all = await self.check_log_enabled(execution.guild_id, "all")
-        should_log_automod = await self.check_log_enabled(execution.guild_id, "automod")
-
+        channel = await self._is_enabled(execution.guild_id, "automod")
         if not channel:
             return
 
-        if should_log_all or should_log_automod:
-            em = red_embed(
-                title="Automod Action Taken",
-                timestamp=True,
-            )
-            content_available = getattr(self.bot, "can_read_message_content", False)
-            unavailable = "_unavailable without Message Content_"
-            em.description = f"""
-        **Action:** {execution.action}
-        **Rule Trigger Type:** {execution.rule_trigger_type}
-        **User:** {execution.member} ({execution.user_id})
-        **Channel:** {execution.channel} ({execution.channel_id})
-        **Message Content:** {execution.content if content_available else unavailable}
-        **Matched Keyword:** {execution.matched_keyword if content_available else unavailable}
-        **Matched Content:** {execution.matched_content if content_available else unavailable}
-        **System Alert Message ID:** {execution.alert_system_message_id}
-        **Message ID:** {execution.message_id}
-        **Rule ID:** {execution.rule_id}
-            """
+        user_display = (
+            _format_user(execution.member)
+            if execution.member
+            else f"<@{execution.user_id}> (`{execution.user_id}`)"
+        )
+        channel_display = (
+            execution.channel.mention
+            if execution.channel
+            else (f"<#{execution.channel_id}>" if execution.channel_id else "Unknown")
+        )
 
-            em.set_thumbnail(
-                url=execution.guild.icon.url if execution.guild.icon else None
-            )
-            await self.bot.send_log(channel, embed=em)
+        em = red_embed(
+            title="AutoMod Action Taken",
+            description=(
+                f"> **Action:** `{_format_enum(execution.action.type)}`\n"
+                f"> **Trigger Type:** `{_format_enum(execution.rule_trigger_type)}`\n"
+                f"> **User:** {user_display}\n"
+                f"> **Channel:** {channel_display}\n"
+                f"> **Rule ID:** `{execution.rule_id}`\n"
+                f"> **Message ID:** `{execution.message_id or 'None'}`\n"
+                f"> **Alert Message ID:** `{execution.alert_system_message_id or 'None'}`"
+            ),
+            timestamp=True,
+        )
+        em.add_field(
+            name="Matched Keyword",
+            value=_format_text_block(execution.matched_keyword),
+            inline=True,
+        )
+        em.add_field(
+            name="Matched Content",
+            value=_format_text_block(execution.matched_content),
+            inline=True,
+        )
+        em.add_field(
+            name="Message Content",
+            value=_format_text_block(execution.content),
+            inline=False,
+        )
+        em.set_thumbnail(url=_guild_icon(execution.guild))
+        em.set_footer(
+            text=f"User ID: {execution.user_id} · Rule ID: {execution.rule_id}"
+        )
+        await self.bot.send_log(channel, embed=em)
 
     @Cog.listener()
     async def on_invite_create(self, invite: discord.Invite):
         if invite.guild is None:
             return
 
-        channel = await self.get_logs_channel(invite.guild.id)
-        should_log_all = await self.check_log_enabled(invite.guild.id, "all")
-        should_log_invites = await self.check_log_enabled(invite.guild.id, "invites")
-
+        channel = await self._is_enabled(invite.guild.id, "invites")
         if not channel:
             return
 
-        if should_log_all or should_log_invites:
-            em = green_embed(
-                title="Invite Created",
-                timestamp=True,
-            )
-            em.add_field(name="Invite Code", value=invite.code, inline=False)
-            em.add_field(name="Created By", value=invite.inviter, inline=False)
-            em.add_field(name="Invite Expiry", value=invite.expires_at, inline=False)
-            em.add_field(name="Invite Channel", value=invite.channel, inline=False)
-            em.add_field(
-                name="Max Invite Uses",
-                value="Unlimited" if invite.max_uses == 0 else invite.max_uses,
-                inline=False,
-            )
+        invite_channel = (
+            invite.channel.mention
+            if hasattr(invite.channel, "mention")
+            else str(invite.channel or "Unknown")
+        )
+        max_uses = "Unlimited" if not invite.max_uses else str(invite.max_uses)
+        expires = format_date(invite.expires_at) if invite.expires_at else "Never"
 
-            if invite.inviter:
-                em.set_author(
-                    name=invite.inviter,
-                    icon_url=(
-                        invite.inviter.avatar.url if invite.inviter.avatar else None
-                    ),
-                )
-            em.set_footer(text=f"ID: {invite.id}")
+        em = green_embed(
+            title="Invite Created",
+            description=(
+                f"> **Code:** `{invite.code}`\n"
+                f"> **Channel:** {invite_channel}\n"
+                f"> **Created By:** {_format_user(invite.inviter)}\n"
+                f"> **Max Uses:** `{max_uses}`\n"
+                f"> **Expires:** {expires}"
+            ),
+            timestamp=True,
+        )
+        if invite.inviter:
+            em.set_author(
+                name=str(invite.inviter), icon_url=_avatar_url(invite.inviter)
+            )
+        em.set_footer(text=f"Invite Code: {invite.code}")
 
-            await self.bot.send_log(channel, embed=em)
+        await self.bot.send_log(channel, embed=em)
 
     @Cog.listener()
     async def on_invite_delete(self, invite: discord.Invite):
         if invite.guild is None:
             return
 
-        channel = await self.get_logs_channel(invite.guild.id)
-        should_log_all = await self.check_log_enabled(invite.guild.id, "all")
-        should_log_invites = await self.check_log_enabled(invite.guild.id, "invites")
-
+        channel = await self._is_enabled(invite.guild.id, "invites")
         if not channel:
             return
 
-        if should_log_all or should_log_invites:
-            em = red_embed(
-                title="Invite Deleted",
-                timestamp=True,
+        invite_channel = (
+            invite.channel.mention
+            if hasattr(invite.channel, "mention")
+            else str(invite.channel or "Unknown")
+        )
+        em = red_embed(
+            title="Invite Deleted",
+            description=(
+                f"> **Code:** `{invite.code}`\n> **Channel:** {invite_channel}"
+            ),
+            timestamp=True,
+        )
+        if invite.inviter:
+            em.set_author(
+                name=str(invite.inviter), icon_url=_avatar_url(invite.inviter)
             )
-            em.description = f"> **Invite Code:** {invite.code}"
+        em.set_footer(text=f"Invite Code: {invite.code}")
 
-            if invite.inviter:
-                em.set_author(
-                    name=invite.inviter,
-                    icon_url=(
-                        invite.inviter.avatar.url if invite.inviter.avatar else None
-                    ),
-                )
-            em.set_footer(text=f"ID: {invite.id}")
-
-            await self.bot.send_log(channel, embed=em)
+        await self.bot.send_log(channel, embed=em)
 
 
 async def setup(bot: Lucent) -> None:

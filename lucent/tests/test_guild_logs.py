@@ -1,0 +1,153 @@
+from __future__ import annotations
+
+import asyncio
+import datetime
+from types import SimpleNamespace
+from typing import Any, cast
+
+import discord
+
+from cogs_hidden.guild_logs import GuildLogs
+from core.entitlements import Tier
+
+
+class _Entitlements:
+    async def tier_for(self, guild_id: int) -> Tier:
+        return Tier.PRO
+
+
+class _FakeBot:
+    db = None
+    can_read_message_content = True
+    entitlements = _Entitlements()
+
+    def __init__(self) -> None:
+        self.sent_logs: list[tuple[Any, discord.Embed]] = []
+
+    def get_guild(self, guild_id: int):
+        return None
+
+    async def send_log(self, channel: Any, *, embed: discord.Embed) -> None:
+        self.sent_logs.append((channel, embed))
+
+
+def _make_cog() -> tuple[GuildLogs, _FakeBot]:
+    bot = _FakeBot()
+    cog = GuildLogs(cast(Any, bot))
+    fake_channel = cast(discord.TextChannel, SimpleNamespace(id=999, mention="<#999>"))
+    cog._config_cache[1] = (fake_channel, frozenset({"all"}))
+    return cog, bot
+
+
+def test_on_message_edit_truncates_long_content_and_includes_jump_url() -> None:
+    cog, bot = _make_cog()
+    author = SimpleNamespace(
+        id=42,
+        bot=False,
+        mention="<@42>",
+        display_avatar=SimpleNamespace(url="https://example.com/a.png"),
+        __str__=lambda self: "Alice#0001",
+    )
+    ch = SimpleNamespace(id=10, mention="<#10>")
+    before = SimpleNamespace(
+        guild=SimpleNamespace(id=1),
+        author=author,
+        channel=ch,
+        content="a" * 1500,
+    )
+    after = SimpleNamespace(
+        guild=SimpleNamespace(id=1),
+        id=555,
+        author=author,
+        channel=ch,
+        content="",
+        jump_url="https://discord.com/channels/1/10/555",
+    )
+    asyncio.run(cog.on_message_edit(cast(Any, before), cast(Any, after)))
+    assert len(bot.sent_logs) == 1
+    embed = bot.sent_logs[0][1]
+    assert embed.title == "Message Edited"
+    assert "Jump to message" in (embed.description or "")
+    assert len(embed.fields[0].value or "") <= 1024
+    assert embed.fields[1].value == "*None*"
+
+
+def test_on_bulk_message_delete_handles_empty_list() -> None:
+    cog, bot = _make_cog()
+    asyncio.run(cog.on_bulk_message_delete([]))
+    assert bot.sent_logs == []
+
+
+def test_on_invite_create_and_delete_do_not_require_invite_id() -> None:
+    cog, bot = _make_cog()
+    inviter = SimpleNamespace(
+        id=77,
+        mention="<@77>",
+        display_avatar=SimpleNamespace(url="https://example.com/u.png"),
+        __str__=lambda self: "Bob#0002",
+    )
+    invite = SimpleNamespace(
+        guild=SimpleNamespace(id=1),
+        code="abc123",
+        channel=SimpleNamespace(mention="<#10>"),
+        inviter=inviter,
+        max_uses=0,
+        expires_at=None,
+    )
+    asyncio.run(cog.on_invite_create(cast(Any, invite)))
+    asyncio.run(cog.on_invite_delete(cast(Any, invite)))
+    assert len(bot.sent_logs) == 2
+    assert bot.sent_logs[0][1].footer.text == "Invite Code: abc123"
+    assert "Never" in (bot.sent_logs[0][1].description or "")
+    assert bot.sent_logs[1][1].footer.text == "Invite Code: abc123"
+
+
+def test_on_guild_role_update_logs_name_even_when_position_shifts_by_one() -> None:
+    cog, bot = _make_cog()
+    role_before = SimpleNamespace(
+        id=50,
+        guild=SimpleNamespace(id=1),
+        mention="<@&50>",
+        name="Old",
+        color=discord.Color.default(),
+        hoist=False,
+        mentionable=False,
+        position=2,
+        permissions=discord.Permissions.none(),
+    )
+    role_after = SimpleNamespace(
+        id=50,
+        guild=SimpleNamespace(id=1),
+        mention="<@&50>",
+        name="New",
+        color=discord.Color.default(),
+        hoist=False,
+        mentionable=False,
+        position=3,
+        permissions=discord.Permissions.none(),
+    )
+    asyncio.run(cog.guild_role_update(cast(Any, role_before), cast(Any, role_after)))
+    assert len(bot.sent_logs) == 1
+    assert any(f.name == "Name" for f in bot.sent_logs[0][1].fields)
+
+
+def test_on_voice_state_update_uses_utc_timestamp() -> None:
+    cog, bot = _make_cog()
+    member = SimpleNamespace(
+        id=12,
+        guild=SimpleNamespace(id=1),
+        mention="<@12>",
+        display_avatar=SimpleNamespace(url="https://example.com/v.png"),
+        __str__=lambda self: "Carol#0003",
+    )
+    before = SimpleNamespace(channel=None)
+    after = SimpleNamespace(channel=SimpleNamespace(mention="<#88>"))
+    asyncio.run(
+        cog.on_voice_state_update(
+            cast(Any, member), cast(Any, before), cast(Any, after)
+        )
+    )
+    assert len(bot.sent_logs) == 1
+    embed = bot.sent_logs[0][1]
+    assert embed.timestamp is not None
+    assert embed.timestamp.tzinfo == datetime.timezone.utc

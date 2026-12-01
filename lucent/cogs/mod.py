@@ -48,8 +48,7 @@ class _InteractionContext:
         return await self.interaction.response.defer(*args, **kwargs)
 
     async def send(self, *args: Any, **kwargs: Any) -> Any:
-        """Send moderation feedback privately for context-menu invocations."""
-        kwargs.setdefault("ephemeral", True)
+        """Send moderation feedback for context-menu invocations."""
         if self.interaction.response.is_done():
             return await self.interaction.followup.send(*args, **kwargs)
         return await self.interaction.response.send_message(*args, **kwargs)
@@ -92,7 +91,7 @@ class _ReasonModal(discord.ui.Modal):
         self.action = action
 
     async def on_submit(self, interaction: discord.Interaction) -> None:
-        await interaction.response.defer(ephemeral=True, thinking=True)
+        await interaction.response.defer(thinking=True)
         ctx = cast(Context, _InteractionContext(interaction))
         reason = self.reason.value or None
         if self.action == "ban":
@@ -134,10 +133,10 @@ class _TimeoutModal(discord.ui.Modal, title="Timeout member"):
         if error is not None:
             bot = cast(Lucent, interaction.client)
             await interaction.response.send_message(
-                embed=red_embed(description=f"{bot.no} {error}"), ephemeral=True
+                embed=red_embed(description=f"{bot.no} {error}")
             )
             return
-        await interaction.response.defer(ephemeral=True, thinking=True)
+        await interaction.response.defer(thinking=True)
         ctx = cast(Context, _InteractionContext(interaction))
         await _invoke(
             self.cog.timeout,
@@ -2252,7 +2251,7 @@ async def _reject_target(
         return False
     bot = cast(Lucent, interaction.client)
     await interaction.response.send_message(
-        embed=red_embed(description=f"{bot.no} {error}"), ephemeral=True
+        embed=red_embed(description=f"{bot.no} {error}")
     )
     return True
 
@@ -2337,7 +2336,7 @@ async def delete_context(
 ) -> None:
     """Delete a single message from the right-click menu."""
     bot = cast(Lucent, interaction.client)
-    await interaction.response.defer(ephemeral=True)
+    await interaction.response.defer()
     try:
         await message.delete()
     except discord.HTTPException as exc:
@@ -2345,11 +2344,10 @@ async def delete_context(
             embed=red_embed(
                 description=f"{bot.no} Could not delete that message: {exc}"
             ),
-            ephemeral=True,
         )
         return
     await interaction.followup.send(
-        embed=green_embed(description=f"{bot.yes} Message deleted."), ephemeral=True
+        embed=green_embed(description=f"{bot.yes} Message deleted.")
     )
 
 
@@ -2367,7 +2365,6 @@ async def warn_author_context(
         bot = cast(Lucent, interaction.client)
         await interaction.response.send_message(
             embed=red_embed(description=f"{bot.no} The author is not a server member."),
-            ephemeral=True,
         )
         return
     if await _reject_target(interaction, cog, member):

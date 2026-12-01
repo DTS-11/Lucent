@@ -86,7 +86,7 @@ class WorkflowEngine:
         self.conditions = conditions or ConditionEvaluator()
         self.actions = actions or ActionRegistry(bot, self.repo)
         self.can_read_message_content = bool(
-            getattr(bot, "can_read_message_content", False)
+            getattr(bot, "can_read_message_content", True)
         )
         self._cache: dict[int, list[dict[str, Any]]] = {}
         self._locks: dict[int, asyncio.Lock] = {}

@@ -259,20 +259,8 @@ class Workflows(Cog, emoji=1504381117174644867):
         )
         em.add_field(
             name="Message content",
-            value="supported" if self.bot.can_read_message_content else "unavailable",
+            value="supported",
             inline=True,
-        )
-        em.add_field(
-            name="Unavailable features",
-            value=(
-                "Text triggers (`message_create` with `contains_text`), "
-                "`contains_text`/`contains_link` conditions, `{content}` and "
-                "`from_message` actions need the Message Content intent and are "
-                "future features. Metadata workflows work on every plan."
-                if not self.bot.can_read_message_content
-                else "None"
-            ),
-            inline=False,
         )
         if tier.next is not None:
             em.add_field(
@@ -339,9 +327,7 @@ class Workflows(Cog, emoji=1504381117174644867):
         new_state = not row["enabled"]
         if new_state:
             try:
-                validate_supported_workflow(
-                    row, can_read_message_content=self.bot.can_read_message_content
-                )
+                validate_supported_workflow(row, can_read_message_content=True)
                 validate_guild_references(row, ctx.guild)
             except WorkflowValidationError as exc:
                 return await self._error(ctx, exc)
@@ -518,9 +504,7 @@ class Workflows(Cog, emoji=1504381117174644867):
             definition = (
                 import_workflow(payload) if portable else validate_workflow(payload)
             )
-            validate_supported_workflow(
-                definition, can_read_message_content=self.bot.can_read_message_content
-            )
+            validate_supported_workflow(definition, can_read_message_content=True)
             validate_guild_references(definition, ctx.guild)
             tier = await self._tier(ctx.guild.id)
             created = await self.repo.create_limited(

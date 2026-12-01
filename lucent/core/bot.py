@@ -166,9 +166,9 @@ class Lucent(commands.Bot):
         embed = orange_embed(description=message)
         try:
             if interaction.response.is_done():
-                await interaction.followup.send(embed=embed, ephemeral=True)
+                await interaction.followup.send(embed=embed)
             else:
-                await interaction.response.send_message(embed=embed, ephemeral=True)
+                await interaction.response.send_message(embed=embed)
         except discord.HTTPException:
             pass
 

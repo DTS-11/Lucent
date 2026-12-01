@@ -571,14 +571,11 @@ class AutoModConfig(Cog):
             "newline_spam": self._newline_spam,
             "repeated_chars": self._repeated_chars,
         }
-        content_enabled = bool(getattr(self.bot, "can_read_message_content", False))
         for module, settings in await self.protection.detect_rules(
             msg.guild.id,
             msg.channel.id,
-            can_read_message_content=content_enabled,
+            can_read_message_content=True,
         ):
-            if module in CONTENT_MODULES and not content_enabled:
-                continue
             handler = handlers.get(module)
             if handler is None:
                 continue
@@ -595,7 +592,6 @@ class AutoModConfig(Cog):
 
         if not msg.guild:
             return
-        content_enabled = bool(getattr(self.bot, "can_read_message_content", False))
         reason = f"AutoMod: {module.replace('_', ' ').title()}"
         await self.moderation.record_automod(
             msg.guild.id,
@@ -609,14 +605,10 @@ class AutoModConfig(Cog):
             msg.author.id,
             decay_days=await self.protection.warn_decay_days(msg.guild.id),
         )
-        if content_enabled:
-            text = getattr(msg, "content", "") or ""
-            preview = text[:300] + "…" if len(text) > 300 else text
-            preview = discord.utils.escape_markdown(preview)
-            alert_message = text
-        else:
-            preview = "_unavailable without the Message Content intent_"
-            alert_message = ""
+        text = getattr(msg, "content", "") or ""
+        preview = text[:300] + "…" if len(text) > 300 else text
+        preview = discord.utils.escape_markdown(preview)
+        alert_message = text
         await self._log(
             msg.guild.id,
             title="AutoMod Triggered",

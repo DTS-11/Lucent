@@ -58,7 +58,7 @@ class _Interaction:
 
 class _Bot:
     db = None
-    can_read_message_content = False
+    can_read_message_content = True
 
     def get_cog(self, name: str) -> None:
         return None

@@ -75,6 +75,24 @@ def test_setup_exposes_every_major_configuration_section() -> None:
         "Moderation",
         "Server",
     } <= labels
+    buttons = {
+        item.label: item
+        for item in hub.children
+        if isinstance(item, discord.ui.Button) and item.label is not None
+    }
+    assert buttons["Safety"].style is discord.ButtonStyle.primary
+    assert str(buttons["Safety"].emoji) == "<:raidreport:1268857575919714376>"
+    assert buttons["Workflows"].style is discord.ButtonStyle.primary
+    assert str(buttons["Workflows"].emoji) == "<:discordcog:1497265278550016110>"
+    assert buttons["Channels"].style is discord.ButtonStyle.primary
+    assert str(buttons["Channels"].emoji) == "<:textchannel:1268867364183605248>"
+    assert buttons["Tickets"].style is discord.ButtonStyle.primary
+    assert str(buttons["Tickets"].emoji) == "<:tickets:1268867314292625469>"
+    assert buttons["Moderation"].style is discord.ButtonStyle.primary
+    assert (
+        str(buttons["Moderation"].emoji) == "<:certified_mod_badge:1268876753883889706>"
+    )
+    assert buttons["Server"].style is discord.ButtonStyle.success
     categories = SetupCategorySelect(cog, 22)
     assert {option.value for option in categories.options} >= {
         "safety",
@@ -100,7 +118,7 @@ def test_setup_denies_users_without_manage_server() -> None:
     asyncio.run(cast(Any, cog.setup_command.callback)(cog, interaction))
     assert interaction.response.payload is not None
     assert "Manage Server" in interaction.response.payload["embed"].description
-    assert interaction.response.payload["ephemeral"] is True
+    assert interaction.response.payload.get("ephemeral", False) is False
 
 
 def test_log_module_select_persists_selected_events(monkeypatch) -> None:

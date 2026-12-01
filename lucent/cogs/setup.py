@@ -168,18 +168,6 @@ def _usage_lines(tier: Tier, counts: dict[Limit, int]) -> str:
     )
 
 
-def _content_notice(bot: Any) -> str:
-    """Explain unavailable content checks without implying all safety is off."""
-
-    if getattr(bot, "can_read_message_content", False):
-        return ""
-    modules = ", ".join(name.replace("_", " ") for name in sorted(METADATA_MODULES))
-    return (
-        "Content-based checks are future/unavailable while the Message Content "
-        f"intent is off; metadata-based protection still works ({modules})."
-    )
-
-
 class _ReasonModal(ui.Modal):
     def __init__(self, title: str, label: str, default: str = "") -> None:
         super().__init__(title=title[:45])
@@ -632,9 +620,6 @@ class SetupHubView(SetupView):
             "Bring your server operations together in one place. "
             "Use `@Lucent help` for the full command guide."
         )
-        notice = _content_notice(self.cog.bot)
-        if notice:
-            em.description += "\n" + notice
         em.add_field(name="Plan", value=_plan_line(self.tier), inline=False)
         em.add_field(
             name="<:raidreport:1268857575919714376>  Safety",
@@ -663,7 +648,11 @@ class SetupHubView(SetupView):
         )
         return em
 
-    @ui.button(label="Safety", emoji="\N{SHIELD}", style=ButtonStyle.primary)
+    @ui.button(
+        label="Safety",
+        emoji="<:raidreport:1268857575919714376>",
+        style=ButtonStyle.primary,
+    )
     async def safety(self, interaction: Interaction, button: ui.Button) -> None:
         await interaction.response.defer()
         await interaction.edit_original_response(
@@ -671,14 +660,22 @@ class SetupHubView(SetupView):
             view=SetupSafetyView(self),
         )
 
-    @ui.button(label="Workflows", emoji="\N{GEAR}", style=ButtonStyle.primary)
+    @ui.button(
+        label="Workflows",
+        emoji="<:discordcog:1497265278550016110>",
+        style=ButtonStyle.primary,
+    )
     async def workflows(self, interaction: Interaction, button: ui.Button) -> None:
         view = WorkflowTypeView(self)
         await interaction.response.edit_message(
             embed=self.cog.workflow_embed(self.workflow), view=view
         )
 
-    @ui.button(label="Channels", emoji="\N{ENVELOPE}", style=ButtonStyle.secondary)
+    @ui.button(
+        label="Channels",
+        emoji="<:textchannel:1268867364183605248>",
+        style=ButtonStyle.primary,
+    )
     async def channels(self, interaction: Interaction, button: ui.Button) -> None:
         await interaction.response.defer()
         config = await self.cog.logs.get(self.guild_id)
@@ -687,7 +684,11 @@ class SetupHubView(SetupView):
             view=SetupChannelsView(self, config.get("log_modules") or ["all"]),
         )
 
-    @ui.button(label="Tickets", emoji="🎟️", style=ButtonStyle.primary)
+    @ui.button(
+        label="Tickets",
+        emoji="<:tickets:1268867314292625469>",
+        style=ButtonStyle.primary,
+    )
     async def ticket_setup(self, interaction: Interaction, button: ui.Button) -> None:
         await interaction.response.defer()
         panels = await self.cog.tickets.list_panels(self.guild_id)
@@ -696,7 +697,11 @@ class SetupHubView(SetupView):
             view=TicketSetupView(self, panels),
         )
 
-    @ui.button(label="Moderation", emoji="🧰", style=ButtonStyle.secondary)
+    @ui.button(
+        label="Moderation",
+        emoji="<:certified_mod_badge:1268876753883889706>",
+        style=ButtonStyle.primary,
+    )
     async def moderation_setup(
         self, interaction: Interaction, button: ui.Button
     ) -> None:
@@ -706,7 +711,7 @@ class SetupHubView(SetupView):
             view=SetupSummaryView(self),
         )
 
-    @ui.button(label="Server", emoji="🏠", style=ButtonStyle.secondary)
+    @ui.button(label="Server", emoji="🏠", style=ButtonStyle.success)
     async def server_setup(self, interaction: Interaction, button: ui.Button) -> None:
         await interaction.response.edit_message(
             embed=self.cog.server_embed(interaction.guild), view=ServerSetupView(self)
@@ -866,21 +871,6 @@ class SetupSafetyView(SetupView):
     )
     async def module(self, interaction: Interaction, select: ui.Select) -> None:
         module = select.values[0]
-        if (
-            module in CONTENT_MODULES
-            and not self.parent.cog.bot.can_read_message_content
-        ):
-            await interaction.response.send_message(
-                embed=red_embed(
-                    description=(
-                        f"{self.parent.cog.bot.no} `{module}` is a future content-based "
-                        "module, unavailable while the Message Content intent is off. "
-                        "Metadata-based protection still works."
-                    )
-                ),
-                ephemeral=True,
-            )
-            return
         await interaction.response.defer()
         tier = await self.parent.cog.tier(self.parent.guild_id)
         required = self.parent.cog.protection.required_tier(module)
@@ -1427,11 +1417,9 @@ class Setup(Cog, emoji=1497265275777716264):
         return counts
 
     def prepare_workflow(self, definition: dict[str, Any]) -> dict[str, Any]:
-        """Validate a workflow and reject content-dependent features."""
+        """Validate a workflow definition."""
         validated = validate_workflow(definition)
-        validate_supported_workflow(
-            validated, can_read_message_content=self.bot.can_read_message_content
-        )
+        validate_supported_workflow(validated, can_read_message_content=True)
         return validated
 
     async def invalidate_workflows(self, guild_id: int) -> None:
@@ -1479,14 +1467,6 @@ class Setup(Cog, emoji=1497265275777716264):
             ),
             inline=True,
         )
-        notice = _content_notice(self.bot)
-        if notice:
-            em.add_field(name="Unavailable / future", value=notice, inline=False)
-            em.add_field(
-                name="Future content modules",
-                value=f"Future: `{', '.join(sorted(CONTENT_MODULES))}`.",
-                inline=False,
-            )
         return em
 
     def workflow_embed(self, workflow: WorkflowBuilder) -> discord.Embed:
@@ -1525,11 +1505,7 @@ class Setup(Cog, emoji=1497265275777716264):
             value=_cap(Limit.WORKFLOWS_ACTIONS, tier),
             inline=True,
         )
-        notice = _content_notice(self.bot)
-        if notice:
-            em.add_field(name="Content triggers", value=notice, inline=False)
-        else:
-            em.add_field(name="Message content", value="supported", inline=True)
+        em.add_field(name="Message content", value="supported", inline=True)
         em.add_field(
             name="Advanced setup",
             value="Use `@Lucent workflow list` and related mention commands.",
@@ -1645,9 +1621,6 @@ class Setup(Cog, emoji=1497265275777716264):
         )
         active_workflows = sum(bool(row.get("enabled")) for row in rows)
         em.description = "Pick a configuration area from the menu below."
-        notice = _content_notice(self.bot)
-        if notice:
-            em.description += "\n" + notice
         em.add_field(name="Plan", value=_plan_line(tier), inline=False)
         em.add_field(
             name="Safety",
@@ -1704,16 +1677,14 @@ class Setup(Cog, emoji=1497265275777716264):
         if perms is None or not perms.manage_guild:
             await interaction.response.send_message(
                 embed=red_embed(description="You need Manage Server to use /setup."),
-                ephemeral=True,
             )
             return
-        await interaction.response.defer(ephemeral=True)
+        await interaction.response.defer()
         tier = await self.tier(interaction.guild.id)
         view = SetupHubView(self, interaction.guild.id, interaction.user.id, tier)
         await interaction.followup.send(
             embed=view.embed(),
             view=view,
-            ephemeral=True,
         )
 
     @app_commands.command(
@@ -1730,14 +1701,12 @@ class Setup(Cog, emoji=1497265275777716264):
                 embed=red_embed(
                     description="You need Manage Server to use /view_setup."
                 ),
-                ephemeral=True,
             )
             return
-        await interaction.response.defer(ephemeral=True)
+        await interaction.response.defer()
         await interaction.followup.send(
             embed=await self.overview_embed(interaction.guild.id),
             view=ViewSetupView(self, interaction.guild.id, interaction.user.id),
-            ephemeral=True,
         )
 
     @commands.command(name="setup", hidden=True)

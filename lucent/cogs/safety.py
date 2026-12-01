@@ -952,7 +952,7 @@ class AutoModeration(Cog, emoji=1268880500248936491):
             tier,
             self.bot.yes,
             self.bot.no,
-            can_read_message_content=self.bot.can_read_message_content,
+            can_read_message_content=True,
         )
         em.add_field(
             name="Commands",
@@ -974,8 +974,7 @@ class AutoModeration(Cog, emoji=1268880500248936491):
             value=(
                 "Metadata-based protection works on every plan. Content scanners "
                 "(banned words, caps, invites, emoji, zalgo, scam links, line and "
-                "character repeats) are future features while Message Content is "
-                "unavailable. "
+                "character repeats) are available according to your server's plan. "
                 f"[Compare plans]({UPGRADE_URL})."
             ),
             inline=False,
@@ -996,7 +995,7 @@ class AutoModeration(Cog, emoji=1268880500248936491):
             config_data: dict = dict(row.get("config") or {})
 
             tier = await _guild_tier(self.bot, ctx.guild.id)
-            configurable = _modules_for_tier(tier, self.bot.can_read_message_content)
+            configurable = _modules_for_tier(tier, True)
             for mod, default_entry in _default_module_config(configurable).items():
                 entry = config_data.get(mod, {})
                 if isinstance(entry, dict):
@@ -1018,16 +1017,6 @@ class AutoModeration(Cog, emoji=1268880500248936491):
                         f"**Free:** {', '.join(f'`{m}`' for m in FREE_MODULES)}\n"
                         f"**Plus:** {', '.join(f'`{m}`' for m in PLUS_MODULES)}\n"
                         f"**Pro:** {', '.join(f'`{m}`' for m in PRO_MODULES)}"
-                    )
-                )
-            )
-
-        if module in CONTENT_MODULES and not self.bot.can_read_message_content:
-            return await ctx.send(
-                embed=orange_embed(
-                    description=(
-                        f"⚠️ `{module.replace('_', ' ').title()}` reads message content "
-                        "and is a future feature: the Message Content intent is unavailable."
                     )
                 )
             )
@@ -1110,7 +1099,7 @@ class AutoModeration(Cog, emoji=1268880500248936491):
             )
 
         tier = await _guild_tier(self.bot, ctx.guild.id)
-        available = list(_modules_for_tier(tier, self.bot.can_read_message_content))
+        available = list(_modules_for_tier(tier, True))
         if not available:
             return await ctx.send(
                 embed=orange_embed(
@@ -1127,12 +1116,6 @@ class AutoModeration(Cog, emoji=1268880500248936491):
             current_mode: str,
         ) -> None:
             for mod in selected_modules:
-                if (
-                    current_mode == "enable"
-                    and mod in CONTENT_MODULES
-                    and not self.bot.can_read_message_content
-                ):
-                    continue
                 entry = current_cfg.get(mod, {})
                 current_cfg[mod] = {
                     **(entry if isinstance(entry, dict) else {}),
@@ -1155,7 +1138,7 @@ class AutoModeration(Cog, emoji=1268880500248936491):
             cfg,
             mode,
             available,
-            can_read_message_content=self.bot.can_read_message_content,
+            can_read_message_content=True,
             on_confirm=_save_modules,
         )
         await ctx.send(
@@ -1292,19 +1275,6 @@ class AutoModeration(Cog, emoji=1268880500248936491):
             )
 
         enabled = state in ("on", "enable")
-        if (
-            enabled
-            and module in CONTENT_MODULES
-            and not self.bot.can_read_message_content
-        ):
-            return await ctx.send(
-                embed=orange_embed(
-                    description=(
-                        f"⚠️ `{module.replace('_', ' ').title()}` reads message content "
-                        "and is a future feature: the Message Content intent is unavailable."
-                    )
-                )
-            )
         row = await self._get_row(ctx.guild.id)
         cfg: dict = dict(row.get("config") or {})
         overrides = cfg.get("overrides", {})
@@ -1464,7 +1434,7 @@ class AutoModeration(Cog, emoji=1268880500248936491):
                 tier,
                 self.bot.yes,
                 self.bot.no,
-                can_read_message_content=self.bot.can_read_message_content,
+                can_read_message_content=True,
             )
         )
 
