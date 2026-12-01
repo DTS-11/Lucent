@@ -34,7 +34,7 @@
 - 🎫 **Ticket tools** — persistent panels, private threads, transcripts, and staff tracking.
 - 🎭 **Role menus** — let members assign roles through buttons and select menus.
 - 📋 **Server logs** — choose which events Lucent records in your log channel.
-- 🏷️ **Staff utilities** — tags, embed templates, and server emoji management.
+- 🏷️ **Staff utilities** — tags and embed templates.
 - 🖱️ **Quick actions** — moderate members and messages from Discord’s right-click menus.
 
 ## • Get started

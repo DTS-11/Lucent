@@ -9,6 +9,7 @@ hub provides a simpler guided builder for common cases.
 from __future__ import annotations
 
 import io
+import inspect
 import json
 from typing import Any, Callable
 
@@ -149,7 +150,7 @@ _TRIGGER_LABELS = {
 }
 
 
-class Workflows(Cog, emoji="\N{GEAR}"):
+class Workflows(Cog, emoji=1504381117174644867):
     """Create, inspect and manage workflows through mention commands."""
 
     def __init__(self, bot: Lucent):
@@ -296,11 +297,12 @@ class Workflows(Cog, emoji="\N{GEAR}"):
             await service.tier_for(ctx.guild.id) if service is not None else Tier.FREE
         )
         if tier < minimum_tier(Feature.WORKFLOWS_HISTORY):
-            return await ctx.send(
+            await ctx.send(
                 embed=orange_embed(
                     description=f"Workflow history requires Pro. [Upgrade]({UPGRADE_URL})"
                 )
             )
+            return
         limit = min(50, max(1, limit))
         rows = await self.bot.db.fetch(
             "SELECT r.workflow_id,w.name,r.trigger_type,r.status,r.started_at,r.error "
@@ -310,9 +312,10 @@ class Workflows(Cog, emoji="\N{GEAR}"):
             limit,
         )
         if not rows:
-            return await ctx.send(
+            await ctx.send(
                 embed=orange_embed(description="No workflow executions recorded yet.")
             )
+            return
         em = await ctx_embed(ctx, title="Recent Workflow Runs")
         lines = []
         for row in rows:
@@ -494,7 +497,7 @@ class Workflows(Cog, emoji="\N{GEAR}"):
     async def _install_document(
         self,
         ctx: Context,
-        raw: str | None,
+        raw: str | dict[str, Any] | None,
         *,
         portable: bool = False,
     ) -> None:
@@ -503,12 +506,15 @@ class Workflows(Cog, emoji="\N{GEAR}"):
         try:
             if not raw:
                 raise WorkflowValidationError("No workflow JSON was provided.")
-            try:
-                payload = json.loads(raw)
-            except (TypeError, ValueError) as exc:
-                raise WorkflowValidationError(
-                    f"Invalid JSON: {exc}", field="workflow"
-                ) from exc
+            if isinstance(raw, dict):
+                payload = raw
+            else:
+                try:
+                    payload = json.loads(raw)
+                except (TypeError, ValueError) as exc:
+                    raise WorkflowValidationError(
+                        f"Invalid JSON: {exc}", field="workflow"
+                    ) from exc
             definition = (
                 import_workflow(payload) if portable else validate_workflow(payload)
             )
@@ -549,7 +555,9 @@ class Workflows(Cog, emoji="\N{GEAR}"):
             engine = getattr(runner, "engine", None)
             ensure = getattr(engine, "ensure_schedules", None)
             if callable(ensure):
-                await ensure(guild_id)
+                res = ensure(guild_id)
+                if inspect.isawaitable(res):
+                    await res
 
     async def _base_embed(self, ctx: Context, *, title: str) -> discord.Embed:
         return await ctx_embed(ctx, title=title, timestamp=True)

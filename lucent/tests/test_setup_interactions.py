@@ -77,7 +77,9 @@ def test_view_setup_defers_before_database_work() -> None:
     cog = Setup(_Bot())  # type: ignore[arg-type]
     _stub_overview(cog, log)
 
-    asyncio.run(cog.view_setup.callback(cog, _Interaction(log)))
+    from typing import Any, cast
+
+    asyncio.run(cast(Any, cog.view_setup.callback)(cog, _Interaction(log)))
 
     assert log == ["defer", "overview", "send"]
 

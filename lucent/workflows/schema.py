@@ -18,7 +18,7 @@ import re
 import uuid
 from collections.abc import Callable
 from dataclasses import dataclass
-from typing import Any
+from typing import Any, cast
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from core.entitlements import (
@@ -1286,8 +1286,9 @@ async def count_active_workflows(
     if source is None:
         return 0
     for candidate in (getattr(source, "repo", None), getattr(source, "database", None)):
-        if callable(getattr(candidate, "count_active", None)):
-            return int(await candidate.count_active(guild_id, exclude_id=exclude_id))
+        candidate_count = getattr(candidate, "count_active", None)
+        if candidate is not None and callable(candidate_count):
+            return int(await cast(Any, candidate_count)(guild_id, exclude_id=exclude_id))
     nested = getattr(source, "db", None)
     if nested is not None and (
         callable(getattr(nested, "fetchval", None))
@@ -1296,7 +1297,7 @@ async def count_active_workflows(
         source = nested
     count = getattr(source, "count_active", None)
     if callable(count):
-        return int(await count(guild_id, exclude_id=exclude_id))
+        return int(await cast(Any, count)(guild_id, exclude_id=exclude_id))
     fetchval = getattr(source, "fetchval", None)
     if fetchval is None:
         return 0

@@ -71,7 +71,7 @@ class Tickets(Cog, emoji=1268867314292625469):
                 "Need help? Click the button below to open a private support ticket.\n\n"
                 "A member of our team will assist you as soon as possible."
             ),
-            color=0x456DD4,
+            color=self.color,
         )
         em.set_thumbnail(url="https://i.imgur.com/mOTlTBy.png")
         em.set_footer(text="One ticket per user at a time.")
@@ -112,7 +112,7 @@ class Tickets(Cog, emoji=1268867314292625469):
         if not panels:
             return await self._fail(ctx, "No ticket panels set up yet.")
 
-        em = discord.Embed(title="Ticket Panels", color=0x456DD4)
+        em = discord.Embed(title="Ticket Panels", color=self.color)
         for panel in panels:
             channel = ctx.guild.get_channel(panel["channel_id"])
             role = (
@@ -208,7 +208,7 @@ class Tickets(Cog, emoji=1268867314292625469):
         thread = await self._managed_thread(ctx)
         if thread is None or ctx.guild is None:
             return
-        await ctx.channel.edit(archived=True, locked=True)
+        await thread.edit(archived=True, locked=True)
         await self.tickets.close_ticket(ctx.guild.id, thread.id, ctx.author.id)
         await ctx.send(embed=green_embed(f"{self.bot.yes} Closed the ticket."))
 

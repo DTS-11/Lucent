@@ -180,7 +180,7 @@ def test_automod_status_marks_content_modules_unavailable() -> None:
         bot_no="no",
         can_read_message_content=False,
     )
-    text = "\n".join(field.value for field in em.fields)
+    text = "\n".join(field.value or "" for field in em.fields)
     for module in CONTENT_MODULES:
         label = module.replace("_", " ").title()
         assert f"{label} (unavailable)" in text

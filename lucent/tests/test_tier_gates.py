@@ -8,8 +8,8 @@ import datetime
 import pytest
 from discord.ext import commands
 
-from cogs.help import _plan_comparison, _plan_overview
 from cogs.setup import _plan_line, _usage_lines
+from cogs.utility import _plan_comparison
 from core.entitlements import EntitlementService, Feature, Limit, Tier
 from utils.config import UPGRADE_URL
 from utils.custom_checks import (
@@ -84,13 +84,11 @@ def test_premium_guild_helper_uses_entitlement_rules() -> None:
     assert asyncio.run(is_premium_guild(FakePool(None), 7)) is False
 
 
-def test_help_plan_copy_has_all_tiers_and_prices() -> None:
-    overview = _plan_overview()
+def test_premium_command_plan_comparison_has_all_tiers_and_prices() -> None:
     comparison = _plan_comparison()
-    for text in (overview, comparison):
-        assert "Free" in text and "$0" in text
-        assert "Plus" in text and "$7/month" in text
-        assert "Pro" in text and "$15/month" in text
+    assert "Free" in comparison and "$0" in comparison
+    assert "Plus" in comparison and "$7/month" in comparison
+    assert "Pro" in comparison and "$15/month" in comparison
     assert "unlimited" in comparison.casefold()
 
 

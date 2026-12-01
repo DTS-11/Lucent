@@ -10,6 +10,7 @@ from __future__ import annotations
 import asyncio
 import datetime
 import hashlib
+import inspect
 import json
 import logging
 import uuid
@@ -158,9 +159,6 @@ class ActionRegistry:
                 raise
             logger.warning("Workflow action %s failed: %s", kind, exc)
             return ActionResult(index, kind, "failed", f"{type(exc).__name__}: {exc}")
-        except (discord.Forbidden, discord.NotFound) as exc:
-            logger.warning("Workflow action %s failed: %s", kind, exc)
-            return ActionResult(index, kind, "failed", f"{type(exc).__name__}: {exc}")
         except Exception as exc:
             logger.warning("Workflow action %s failed: %s", kind, exc, exc_info=True)
             return ActionResult(index, kind, "failed", f"{type(exc).__name__}: {exc}")
@@ -302,7 +300,9 @@ class ActionRegistry:
         if channel is None:
             return ActionResult(index, "send_message", "skipped", "no channel")
         await channel.send(render(action["message"], variables))
-        return ActionResult(index, "send_message", "success", str(channel.id))
+        return ActionResult(
+            index, "send_message", "success", str(getattr(channel, "id", ""))
+        )
 
     def _build_embed(
         self, action: dict[str, Any], ctx: WorkflowContext, variables: dict[str, str]
@@ -396,7 +396,9 @@ class ActionRegistry:
         )
         send_log = getattr(self.bot, "send_log", None)
         if callable(send_log):
-            await send_log(target, embed=em)
+            res = send_log(target, embed=em)
+            if inspect.isawaitable(res):
+                await res
         else:
             await target.send(embed=em)
         return ActionResult(index, "log_channel", "success", str(target.id))

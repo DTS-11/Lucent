@@ -201,6 +201,8 @@ class SchedulerService:
         return len(rows)
 
     async def _run_claimed(self, row: dict[str, Any]) -> None:
+        if self.db is None:
+            return
         task_id = row["task_id"]
         payload = dict(row["payload"] or {})
         payload["task_id"] = str(task_id)
@@ -253,6 +255,12 @@ class SchedulerService:
             except discord.HTTPException:
                 return False
 
+            raw_source = payload.get("source")
+            source = (
+                raw_source
+                if isinstance(raw_source, str) and raw_source in SOURCES
+                else "automod"
+            )
             await self.moderation.create_case(
                 guild_id,
                 user_id,
@@ -260,9 +268,7 @@ class SchedulerService:
                     payload.get("moderator_user_id") or getattr(self.bot.user, "id", 0)
                 ),
                 "unban",
-                source=payload.get("source")
-                if payload.get("source") in SOURCES
-                else "automod",
+                source=source,
                 reason=reason,
                 metadata={"scheduled": True},
                 idempotency_key=f"scheduled:unban:{payload.get('task_id')}",

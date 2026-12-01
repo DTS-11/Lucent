@@ -300,11 +300,16 @@ class TriggerRegistry:
                 channel = None
         source = str(data.get("source", ""))
         module = str(data.get("module", ""))
+        resolved_channel = (
+            channel
+            if isinstance(channel, discord.abc.Messageable)
+            else guild.system_channel
+        )
         return WorkflowContext(
             guild=guild,
             trigger_type=trigger,
             member=member,
-            channel=channel or guild.system_channel,
+            channel=resolved_channel,
             alert=data if trigger == "safety_alert" else None,
             event=data,
             timezone=str(data.get("timezone", "UTC")),

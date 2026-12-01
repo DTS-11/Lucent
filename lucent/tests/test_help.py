@@ -1,0 +1,252 @@
+"""Regression checks for the interactive help command surface."""
+
+from __future__ import annotations
+
+import asyncio
+import io
+from types import SimpleNamespace
+from typing import Any
+
+from PIL import Image
+
+from cogs.help import (
+    _CATEGORY_DESCRIPTIONS,
+    _build_entries,
+    _category_emojis,
+    _category_help_embed,
+    _emoji_key,
+    _entry_help_embed,
+    _home_help_embed,
+    _is_internal,
+)
+from cogs.utility import _PREMIUM_HELP
+from core.bot import INITIAL_EXTENSIONS, Lucent
+from core.cog import Cog
+from utils.embed import ctx_embed
+from utils.emoji_color import _CACHE as _EMOJI_COLOR_CACHE
+
+_PLAN_MARKERS = ("Free", "Plus", "Pro", "$0", "$7/month", "$15/month")
+_CONTEXT_DESCRIPTIONS = {
+    "Ban": "Ban a member",
+    "Kick": "Kick a member",
+    "Warn": "Warn a member",
+    "Timeout": "Timeout a member",
+    "View Cases": "Show a member's warning cases",
+    "Delete": "Delete a single message",
+    "Warn Author": "Warn the author",
+}
+
+
+def _loaded_bot(*extensions: str) -> Lucent:
+    async def load() -> Lucent:
+        bot = Lucent()
+        bot.db = None
+        for extension in extensions:
+            await bot.load_extension(extension)
+        return bot
+
+    return asyncio.run(load())
+
+
+def _all_entries(bot: Lucent) -> list[Any]:
+    return [entry for entries in _build_entries(bot).values() for entry in entries]
+
+
+def _embed_text(embed: Any) -> str:
+    fields = "\n".join(f"{field.name}\n{field.value}" for field in embed.fields)
+    return "\n".join((embed.title or "", embed.description or "", fields))
+
+
+def test_jishaku_commands_are_hidden_from_help() -> None:
+    bot = _loaded_bot("jishaku")
+    try:
+        cog = bot.get_cog("Jishaku")
+        assert cog is not None
+        jishaku_commands = [
+            command
+            for command in bot.walk_commands()
+            if getattr(command, "cog", None) is cog
+        ]
+        assert jishaku_commands
+        assert all(_is_internal(command) for command in jishaku_commands)
+
+        entries = _all_entries(bot)
+        assert not any(entry.path.casefold().startswith("jishaku") for entry in entries)
+    finally:
+        asyncio.run(bot.close())
+
+
+def test_help_menu_does_not_display_plans() -> None:
+    ctx: Any = SimpleNamespace(guild=None, bot=None)
+    embed = asyncio.run(_home_help_embed(ctx, {}))
+    text = _embed_text(embed)
+
+    assert "Plans" not in {field.name for field in embed.fields}
+    for marker in _PLAN_MARKERS:
+        assert marker not in text
+        assert marker not in _PREMIUM_HELP
+        assert all(
+            marker not in description for description in _CATEGORY_DESCRIPTIONS.values()
+        )
+
+
+def test_premium_command_remains_in_help_without_plan_copy() -> None:
+    bot = _loaded_bot("cogs.utility")
+    try:
+        entries = _all_entries(bot)
+        premium = next(entry for entry in entries if entry.path.casefold() == "premium")
+        for marker in _PLAN_MARKERS:
+            assert marker not in premium.description
+    finally:
+        asyncio.run(bot.close())
+
+
+def test_help_and_utility_cogs_are_separated() -> None:
+    bot = _loaded_bot(*INITIAL_EXTENSIONS)
+    try:
+        help_cog = bot.get_cog("help")
+        utility_cog = bot.get_cog("utility")
+        assert help_cog is not None
+        assert utility_cog is not None
+        assert {c.qualified_name for c in help_cog.get_commands()} == {"help"}
+        utility_commands = {c.qualified_name for c in utility_cog.get_commands()}
+        assert {"invite", "premium", "status", "timezone"}.issubset(utility_commands)
+        assert "help" not in utility_commands
+        utility_entries = _build_entries(bot)["Utility"]
+        assert {"invite", "premium", "status", "timezone"}.issubset(
+            {e.path for e in utility_entries}
+        )
+    finally:
+        asyncio.run(bot.close())
+
+
+def test_context_menu_entries_have_descriptions() -> None:
+    bot = _loaded_bot(*INITIAL_EXTENSIONS)
+    try:
+        entries = _build_entries(bot)["Quick Actions"]
+        assert all(entry.description != "No description provided." for entry in entries)
+        descriptions = {entry.path: entry.description for entry in entries}
+        for path, snippet in _CONTEXT_DESCRIPTIONS.items():
+            assert snippet in descriptions[path]
+    finally:
+        asyncio.run(bot.close())
+
+
+def test_help_category_emojis_are_not_repeated() -> None:
+    bot = _loaded_bot(*INITIAL_EXTENSIONS)
+    try:
+        categories = _build_entries(bot)
+        category_emojis = _category_emojis(categories)
+        assert set(category_emojis) == set(categories)
+        keys = [_emoji_key(emoji) for emoji in category_emojis.values()]
+        assert len(keys) == len(set(keys))
+    finally:
+        asyncio.run(bot.close())
+
+
+def test_category_help_embed_shows_cog_emojis_for_multi_cog_categories() -> None:
+    bot = _loaded_bot(*INITIAL_EXTENSIONS)
+    try:
+        categories = _build_entries(bot)
+        category_emojis = _category_emojis(categories)
+        ctx: Any = SimpleNamespace(
+            guild=None,
+            bot=bot,
+            author=SimpleNamespace(
+                display_avatar=SimpleNamespace(url="https://example.com/a.png")
+            ),
+        )
+
+        community_entries = categories["Community"]
+        community_embed = asyncio.run(
+            _category_help_embed(
+                ctx, "Community", community_entries, 0, 1, category_emojis
+            )
+        )
+        assert any(
+            field.name is not None and str(entry.emoji) in field.name
+            for entry, field in zip(community_entries, community_embed.fields)
+            if entry.emoji is not None
+        )
+
+        mod_entries = categories["Moderation Actions"]
+        mod_embed = asyncio.run(
+            _category_help_embed(
+                ctx, "Moderation Actions", mod_entries, 0, 1, category_emojis
+            )
+        )
+        assert all(
+            field.name == entry.label
+            for entry, field in zip(mod_entries, mod_embed.fields)
+        )
+    finally:
+        asyncio.run(bot.close())
+
+
+def test_cog_emoji_color_extracted_with_colorthief_and_used_in_embeds() -> None:
+    buf = io.BytesIO()
+    Image.new("RGB", (32, 32), (220, 40, 40)).save(buf, format="PNG")
+    png_bytes = buf.getvalue()
+
+    class _FakeResponse:
+        status = 200
+
+        async def read(self) -> bytes:
+            return png_bytes
+
+        async def __aenter__(self) -> "_FakeResponse":
+            return self
+
+        async def __aexit__(self, *args: object) -> None:
+            return None
+
+    class _FakeSession:
+        closed = True
+
+        def get(self, url: str) -> _FakeResponse:
+            return _FakeResponse()
+
+    class _TestCog(Cog, emoji=999999999999999991):
+        def __init__(self, bot: Any) -> None:
+            self.bot = bot
+
+    async def run() -> None:
+        _EMOJI_COLOR_CACHE.pop("999999999999999991", None)
+        bot = Lucent()
+        bot.db = None
+        bot.session = _FakeSession()
+        try:
+            cog = _TestCog(bot)
+            await cog.cog_load()
+            assert cog.color != 0x456DD4
+            r = (cog.color >> 16) & 0xFF
+            g = (cog.color >> 8) & 0xFF
+            b = cog.color & 0xFF
+            assert r > 180 and g < 80 and b < 80
+
+            ctx: Any = SimpleNamespace(
+                guild=None,
+                bot=bot,
+                cog=cog,
+                author=SimpleNamespace(
+                    display_avatar=SimpleNamespace(url="https://example.com/a.png")
+                ),
+            )
+            direct_embed = await ctx_embed(ctx, title="Test")
+            assert direct_embed.color is not None
+            assert direct_embed.color.value == cog.color
+
+            await bot.load_extension("cogs.tags")
+            tags_cog: Any = bot.get_cog("tags")
+            assert tags_cog is not None
+            tags_cog._emoji_color = cog.color
+            entries = _build_entries(bot)["Community"]
+            tag_entry = next(e for e in entries if e.path.startswith("tag "))
+            entry_embed = await _entry_help_embed(ctx, "Community", tag_entry)
+            assert entry_embed.color is not None
+            assert entry_embed.color.value == cog.color
+        finally:
+            _EMOJI_COLOR_CACHE.pop("999999999999999991", None)
+            await bot.close()
+
+    asyncio.run(run())

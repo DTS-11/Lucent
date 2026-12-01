@@ -1,19 +1,14 @@
-"""Interactive help and companion information commands.
+"""Interactive help command browser.
 
 ``/help`` builds its menu from the live application and prefix command trees,
-so every path shown to users matches what Lucent actually registers. The rest of
-the cog keeps standalone information surfaces together: ``/status``,
-``@Lucent timezone``, ``@Lucent premium``, and the onboarding/invite panel.
+so every path shown to users matches what Lucent actually registers.
 """
 
 from __future__ import annotations
 
-import datetime
 import math
-import time
 from dataclasses import dataclass
 from typing import Any, cast
-from zoneinfo import ZoneInfo, available_timezones
 
 import discord
 from discord import ButtonStyle, Interaction, SelectOption, app_commands, ui
@@ -22,129 +17,22 @@ from discord.ext.commands import Context
 
 from core.bot import Lucent
 from core.cog import Cog
-from core.entitlements import Limit, Tier, limit_for_tier, plan
-from services import get_moderation
-from utils.config import (
-    ADMIN_INVITE,
-    REG_INVITE,
-    REPO_LINK,
-    SUPPORT_SERVER,
-    UPGRADE_URL,
-)
-from utils.embed import (
-    ctx_embed,
-    golden_embed,
-    green_embed,
-    orange_embed,
-    red_embed,
-)
+from utils.config import REG_INVITE, REPO_LINK, SUPPORT_SERVER
+from utils.embed import ctx_embed, red_embed
 
-_TZ_NAMES: list[str] | None = None
 HelpCommand = Any
 PAGE_SIZE = 6
-
-_LIMIT_LABELS: dict[Limit, str] = {
-    Limit.WORKFLOWS_ACTIVE: "active workflows",
-    Limit.WORKFLOWS_ACTIONS: "actions/workflow",
-    Limit.TAGS_MAX: "tags",
-    Limit.ROLEMENUS_MAX: "role menus",
-    Limit.AUTOMOD_THRESHOLDS: "warn thresholds",
-}
-_PLAN_HIGHLIGHTS: dict[Tier, str] = {
-    Tier.FREE: "Core moderation, tickets and basic workflows.",
-    Tier.PLUS: "Automation, advanced configuration and unlimited warn thresholds.",
-    Tier.PRO: "Full toolkit: advanced workflows, protection and analytics.",
-}
-
-
-def _plan_price(tier: Tier) -> str:
-    """Return the retail price for a tier from the central plan metadata."""
-    price = plan(tier).price_usd
-    return "$0" if price == 0 else f"${price}/month"
-
-
-def _plan_names() -> str:
-    return ", ".join(f"{plan(tier).name} (${plan(tier).price_usd})" for tier in Tier)
-
-
-def _limit_text(limit: Limit, tier: Tier) -> str:
-    value = limit_for_tier(limit, tier)
-    return "Unlimited" if value is None else str(value)
-
-
-def _plan_overview() -> str:
-    """Short, tier-by-tier summary used by help and premium embeds."""
-    return "\n".join(
-        f"**{plan(tier).name}** ({_plan_price(tier)}) \u2014 {plan(tier).tagline} "
-        f"{_PLAN_HIGHLIGHTS[tier]}"
-        for tier in Tier
-    )
-
-
-def _limits_overview(tier: Tier) -> str:
-    parts: list[str] = []
-    for limit, label in _LIMIT_LABELS.items():
-        value = limit_for_tier(limit, tier)
-        if value == 1 and label.endswith("s"):
-            label = label[:-1]
-        parts.append(f"{_limit_text(limit, tier)} {label}")
-    return " \u00b7 ".join(parts)
-
-
-def _plan_comparison() -> str:
-    return "\n".join(
-        f"**{plan(tier).name}** ({_plan_price(tier)}) \u2014 {plan(tier).tagline}\n"
-        f"`{_limits_overview(tier)}`"
-        for tier in Tier
-    )
-
-
-def _row_value(row: Any, key: str) -> Any:
-    try:
-        return row[key]
-    except (KeyError, IndexError, TypeError):
-        return None
-
-
-def _row_int(row: Any, key: str) -> int:
-    """Read a nonnegative count from a mapping-like database row."""
-    try:
-        return max(0, int(_row_value(row, key) or 0))
-    except (TypeError, ValueError):
-        return 0
-
-
-def _row_datetime(value: Any) -> datetime.datetime | None:
-    if not isinstance(value, datetime.datetime):
-        return None
-    if value.tzinfo is None:
-        return value.replace(tzinfo=datetime.timezone.utc)
-    return value
-
-
-def _relative_timestamp(value: Any) -> str | None:
-    parsed = _row_datetime(value)
-    return f"<t:{int(parsed.timestamp())}:R>" if parsed is not None else None
-
-
-_PREMIUM_HELP = (
-    "Show this server's tier, billing and usage; compare "
-    + _plan_names()
-    + ". Free: core moderation, tickets and basic workflows. Plus: automation "
-    "and advanced config. Pro: the full toolkit."
-)
 
 _CATEGORY_DESCRIPTIONS: dict[str, str] = {
     "Moderation Actions": "Bans, kicks, timeouts, warnings and message controls",
     "Server Management": "Roles, channels, visibility, logs and insights",
     "Information": (
-        f"Help, status, premium and plans: {_plan_names()}. Free covers core "
-        "moderation, tickets and basic workflows; Plus adds automation and "
-        "advanced config; Pro unlocks the full toolkit. Message Content "
+        "Help and setup information. Message Content "
         "dependent features are unavailable/future (no intent)."
     ),
     "Automation": "Workflows, automod and anti-alt configuration",
     "Community": "Tags, templates, tickets and role menus",
+    "Utility": "Bot status, timezone, billing, invites and server/user utilities",
     "Quick Actions": "Right-click moderation shortcuts",
     "Other": "Additional commands",
 }
@@ -155,32 +43,89 @@ def _emoji_text(value: Any) -> str:
     return str(value) if value is not None else ""
 
 
+def _emoji_key(emoji: Any) -> str:
+    """Return a stable key for deduplicating custom and Unicode emojis."""
+    emoji_id = getattr(emoji, "id", None)
+    return str(emoji_id) if emoji_id is not None else str(emoji)
+
+
+_CATEGORY_FALLBACK_EMOJIS: dict[str, discord.PartialEmoji] = {
+    "Moderation Actions": discord.PartialEmoji(name="\N{SHIELD}"),
+    "Server Management": discord.PartialEmoji(name="\N{CLIPBOARD}"),
+    "Information": discord.PartialEmoji(name="\N{INFORMATION SOURCE}"),
+    "Automation": discord.PartialEmoji(name="\N{GEAR}"),
+    "Community": discord.PartialEmoji(name="\N{SPEECH BALLOON}"),
+    "Utility": discord.PartialEmoji(name="\N{TOOLBOX}"),
+    "Quick Actions": discord.PartialEmoji(name="\N{HIGH VOLTAGE SIGN}"),
+    "Other": discord.PartialEmoji(name="\N{COMPASS}"),
+}
+
+
+def _command_cog(command: HelpCommand, bot: Lucent | None) -> Any | None:
+    """Resolve the cog that owns a prefix, slash, or context-menu command."""
+    owner = getattr(command, "binding", None) or getattr(command, "cog", None)
+    if owner is not None:
+        return owner
+    if bot is None:
+        return None
+    module = getattr(command, "module", "") or ""
+    cog_name = module.rsplit(".", 1)[-1]
+    return bot.get_cog(cog_name)
+
+
 def _command_emoji(command: HelpCommand, bot: Lucent) -> Any | None:
     """Resolve the emoji declared on the cog that owns an app command.
 
     ``Cog.emoji`` uses ``bot.get_emoji()`` for numeric IDs, so guild emoji are
     fetched from the bot's cache and unknown IDs still render as partial emoji.
     """
-    owner = getattr(command, "binding", None) or getattr(command, "cog", None)
-    emoji = getattr(owner, "emoji", None)
-    if emoji is not None:
-        return emoji
-
-    module = getattr(command, "module", "") or ""
-    cog_name = module.rsplit(".", 1)[-1]
-    cog = bot.get_cog(cog_name)
+    cog = _command_cog(command, bot)
     return getattr(cog, "emoji", None)
 
 
 def _category_emojis(categories: dict[str, list[HelpEntry]]) -> dict[str, Any]:
-    """Pick the first cog-resolved emoji found in each help category."""
+    """Pick a distinct cog-resolved emoji for each help category."""
     result: dict[str, Any] = {}
+    used: set[str] = set()
     for category, entries in categories.items():
+        chosen = None
         for entry in entries:
-            if entry.emoji is not None:
-                result[category] = entry.emoji
+            if entry.emoji is None:
+                continue
+            key = _emoji_key(entry.emoji)
+            if key not in used:
+                chosen = entry.emoji
+                used.add(key)
                 break
+        if chosen is None:
+            fallback = _CATEGORY_FALLBACK_EMOJIS.get(category)
+            if fallback is not None and _emoji_key(fallback) not in used:
+                chosen = fallback
+                used.add(_emoji_key(fallback))
+            else:
+                for entry in entries:
+                    if entry.emoji is not None:
+                        chosen = entry.emoji
+                        break
+        if chosen is not None:
+            result[category] = chosen
     return result
+
+
+def _entry_color(entry: HelpEntry, bot: Lucent | None) -> int | None:
+    """Return the owning cog's emoji color for a help entry, if available."""
+    cog = _command_cog(entry.command, bot)
+    color = getattr(cog, "color", None)
+    return color if isinstance(color, int) else None
+
+
+def _category_color(entries: list[HelpEntry], bot: Lucent | None) -> int | None:
+    """Pick a representative cog emoji color for a category page."""
+    for entry in entries:
+        color = _entry_color(entry, bot)
+        if color is not None:
+            return color
+    return None
 
 
 _MOD_ACTIONS = frozenset(
@@ -209,18 +154,16 @@ _CATEGORY_BY_COG: dict[str, str] = {
     "workflows": "Automation",
     "tickets": "Community",
     "rolemenus": "Community",
-    "emojis": "Community",
     "tags": "Community",
     "templates": "Community",
+    "utility": "Utility",
     "moderationactions": "Moderation Actions",
     "servermanagement": "Server Management",
 }
 _TOP_LEVEL_CATEGORIES: dict[str, str] = {
     "help": "Information",
-    "status": "Information",
     "setup": "Information",
     "view_setup": "Information",
-    "premium": "Information",
     "info": "Information",
     "antialt": "Automation",
     "automod": "Automation",
@@ -229,8 +172,8 @@ _TOP_LEVEL_CATEGORIES: dict[str, str] = {
     "template": "Community",
     "tickets": "Community",
     "rolemenu": "Community",
-    "emoji": "Community",
 }
+_HIDDEN_HELP_NAMES = frozenset({"jishaku"})
 
 
 @dataclass(frozen=True)
@@ -247,13 +190,6 @@ class HelpEntry:
     emoji: Any | None = None
 
 
-def _timezone_names() -> list[str]:
-    global _TZ_NAMES
-    if _TZ_NAMES is None:
-        _TZ_NAMES = sorted(available_timezones())
-    return _TZ_NAMES
-
-
 def _app_command_path(command: HelpCommand) -> str:
     """Return an application command's full slash path."""
     parts: list[str] = []
@@ -266,10 +202,14 @@ def _app_command_path(command: HelpCommand) -> str:
 
 def _command_description(command: HelpCommand) -> str:
     """Return a command's help text across hybrid, app and context commands."""
+    callback = getattr(command, "callback", None)
+    doc = getattr(callback, "__doc__", None)
+    doc_text = " ".join(doc.split()) if isinstance(doc, str) else ""
     return (
         getattr(command, "short_doc", None)
         or getattr(command, "help", None)
         or getattr(command, "description", None)
+        or doc_text
         or "No description provided."
     )
 
@@ -314,10 +254,22 @@ def _command_root(command: HelpCommand) -> HelpCommand:
     return current
 
 
+def _is_bundled_developer_tooling(command: HelpCommand) -> bool:
+    """Recognize developer cogs that should never appear in user help."""
+    owner = getattr(command, "binding", None) or getattr(command, "cog", None)
+    cog_name = (getattr(owner, "qualified_name", "") or "").casefold()
+    if cog_name in _HIDDEN_HELP_NAMES:
+        return True
+    module = getattr(command, "module", "") or ""
+    return module.casefold().split(".", 1)[0] in _HIDDEN_HELP_NAMES
+
+
 def _is_internal(command: HelpCommand) -> bool:
     """Hide owner/developer commands and hidden helpers from user help."""
     current: HelpCommand | None = command
     while current is not None:
+        if _is_bundled_developer_tooling(current):
+            return True
         if getattr(current, "hidden", False) or getattr(current, "is_owner", False):
             return True
         checks = getattr(current, "checks", ()) or ()
@@ -391,12 +343,11 @@ def _make_entry(
             usage = f"{label} {signature}".strip()
         example = usage
     emoji = _command_emoji(app, bot)
-    description_limit = 260 if path.casefold() == "premium" else 70
     return HelpEntry(
         path=path,
         category=category,
         label=label,
-        description=_short_description(command, description_limit),
+        description=_short_description(command),
         usage=usage.strip()[:300],
         example=example.strip()[:300],
         command=command,
@@ -454,9 +405,7 @@ def _build_entries(bot: Lucent) -> dict[str, list[HelpEntry]]:
             continue
         seen.add(path.casefold())
         first = path.split(" ", 1)[0]
-        if first == "premium":
-            category = "Information"
-        elif first in _MOD_ACTIONS:
+        if first in _MOD_ACTIONS:
             category = "Moderation Actions"
         elif first in {
             "logs",
@@ -464,8 +413,6 @@ def _build_entries(bot: Lucent) -> dict[str, list[HelpEntry]]:
             "channel",
             "role",
             "slowmode",
-            "timezone",
-            "invite",
         }:
             category = "Server Management"
         elif first in {"antialt", "automod", "workflow"}:
@@ -482,16 +429,15 @@ def _build_entries(bot: Lucent) -> dict[str, list[HelpEntry]]:
             "tclose",
             "trename",
             "rolemenu",
-            "emoji",
         }:
             category = "Community"
         else:
-            category = "Other"
+            category = _command_category(command, "Other")
         add(command, path, category)
 
     for entry in categories.get("Information", []):
         if (
-            entry.path in {"help", "status", "setup", "view_setup"}
+            entry.path in {"help", "setup", "view_setup"}
             and entry.path not in app_paths
         ):
             app_paths[entry.path] = entry.command
@@ -544,11 +490,6 @@ async def _home_help_embed(
         f"[Invite]({REG_INVITE}) \u2022 [Support]({SUPPORT_SERVER}) \u2022 "
         f"[Source]({REPO_LINK})"
     )
-    embed.add_field(
-        name="Plans",
-        value=f"{_plan_overview()}\n[Compare plans & upgrade]({UPGRADE_URL})",
-        inline=False,
-    )
     for category, entries in categories.items():
         label = f"{_emoji_text(emojis.get(category))} {category}".strip()
         embed.add_field(
@@ -570,11 +511,21 @@ async def _category_help_embed(
     """Build one paginated category page (never one giant embed)."""
     prefix = _emoji_text((emojis or {}).get(category))
     title = f"{prefix} {category}".strip() if prefix else category
-    embed = await ctx_embed(ctx, title=title, timestamp=True)
+    color = _category_color(entries, getattr(ctx, "bot", None))
+    embed = await ctx_embed(ctx, title=title, color=color, timestamp=True)
     embed.description = _CATEGORY_DESCRIPTIONS.get(category, "")
+    distinct_emojis = {
+        _emoji_key(entry.emoji) for entry in entries if entry.emoji is not None
+    }
+    show_entry_emoji = len(distinct_emojis) > 1
     start = page * PAGE_SIZE
     for entry in entries[start : start + PAGE_SIZE]:
-        embed.add_field(name=entry.label, value=entry.description, inline=False)
+        field_name = (
+            f"{_emoji_text(entry.emoji)} {entry.label}".strip()
+            if show_entry_emoji and entry.emoji is not None
+            else entry.label
+        )
+        embed.add_field(name=field_name, value=entry.description, inline=False)
     embed.set_footer(
         text=f"Page {page + 1}/{pages}  \u2022  Select a command for usage",
         icon_url=ctx.author.display_avatar.url,
@@ -592,7 +543,8 @@ async def _entry_help_embed(
     emoji = entry.emoji if entry.emoji is not None else (emojis or {}).get(category)
     prefix = _emoji_text(emoji)
     title = f"{prefix} {entry.label}".strip() if prefix else entry.label
-    embed = await ctx_embed(ctx, title=title, timestamp=True)
+    color = _entry_color(entry, getattr(ctx, "bot", None))
+    embed = await ctx_embed(ctx, title=title, color=color, timestamp=True)
     embed.description = entry.description
     embed.add_field(name="Usage", value=f"```{entry.usage}```", inline=False)
     embed.add_field(name="Example", value=f"```{entry.example}```", inline=False)
@@ -886,28 +838,12 @@ class HelpView(ui.View):
         return False
 
 
-class Help(Cog, emoji="\N{GEAR}"):
-    """Help, status, timezone, billing and project links, kept together."""
+class Help(Cog, emoji="\N{INFORMATION SOURCE}"):
+    """Interactive command help browser."""
 
     def __init__(self, bot: Lucent):
         self.bot: Lucent = bot
         self.bot.help_command = None  # type: ignore[assignment]
-
-    def _uptime(self) -> str:
-        now = datetime.datetime.now(datetime.timezone.utc)
-        delta = now - self.bot.uptime
-        hours, remainder = divmod(int(delta.total_seconds()), 3600)
-        minutes, seconds = divmod(remainder, 60)
-        days, hours = divmod(hours, 24)
-        if days:
-            return f"{days}d {hours}h {minutes}m {seconds}s"
-        return f"{hours}h {minutes}m {seconds}s"
-
-    async def _tier(self, guild_id: int) -> Tier:
-        service = getattr(self.bot, "entitlements", None)
-        if service is not None:
-            return await service.tier_for(guild_id)
-        return Tier.FREE
 
     async def _respond(self, ctx: Context, embed: discord.Embed) -> None:
         """Send slash help privately; prefix invocations stay public."""
@@ -1015,297 +951,6 @@ class Help(Cog, emoji="\N{GEAR}"):
             app_commands.Choice(name=name[:100], value=name)
             for name in sorted(names)[:25]
         ]
-
-    @commands.hybrid_command(
-        name="status", aliases=["stats"], help="Show bot health and uptime."
-    )
-    async def status(self, ctx: Context) -> None:
-        """Show bot health, uptime and server counts."""
-        start = time.perf_counter()
-        message = await ctx.send("Gathering status...")
-        bot_ping = (time.perf_counter() - start) * 1000.0
-
-        guilds = len(self.bot.guilds)
-        members = sum(g.member_count or 0 for g in self.bot.guilds)
-        em = await ctx_embed(ctx, title="Bot Status", timestamp=True)
-        em.add_field(name="Uptime", value=f"`{self._uptime()}`", inline=True)
-        em.add_field(
-            name="Latency",
-            value=f"API: `{round(self.bot.latency * 1000)} ms`\nBot: `{bot_ping:.0f} ms`",
-            inline=True,
-        )
-        em.add_field(name="Guilds", value=f"`{guilds}`", inline=True)
-        em.add_field(name="Members", value=f"`{members:,}`", inline=True)
-        em.add_field(
-            name="Commands",
-            value=f"`{len(list(self.bot.walk_commands()))}`",
-            inline=True,
-        )
-        em.add_field(name="Workflows", value="`@Lucent workflow list`", inline=True)
-        await message.edit(content=None, embed=em)
-
-    @commands.hybrid_command(
-        name="timezone",
-        aliases=["tz", "time"],
-        help="Show the current time in a timezone, or set your own IANA timezone.",
-        with_app_command=False,
-    )
-    async def timezone(
-        self,
-        ctx: Context,
-        timezone: str | None = None,
-        member: discord.Member | discord.User | None = None,
-    ) -> None:
-        """Show a member's timezone, or set your own for scheduled workflows."""
-        if timezone is not None:
-            try:
-                ZoneInfo(timezone)
-            except (ValueError, KeyError):
-                await ctx.send(
-                    embed=red_embed(
-                        description=(
-                            f"{self.bot.no} `{timezone}` is not a valid IANA timezone. "
-                            "See https://en.wikipedia.org/wiki/List_of_tz_database_time_zones"
-                        )
-                    )
-                )
-                return
-            if self.bot.db is not None:
-                await self.bot.db.execute(
-                    "INSERT INTO user_preferences (user_id, timezone) VALUES ($1, $2) "
-                    "ON CONFLICT (user_id) DO UPDATE SET timezone=$2, updated_at=NOW()",
-                    ctx.author.id,
-                    timezone,
-                )
-            await ctx.send(
-                embed=green_embed(
-                    description=f"{self.bot.yes} Timezone set to `{timezone}`."
-                )
-            )
-            return
-
-        member = member or ctx.author
-        tz_name = None
-        if self.bot.db is not None:
-            tz_name = await self.bot.db.fetchval(
-                "SELECT timezone FROM user_preferences WHERE user_id=$1", member.id
-            )
-        if not tz_name:
-            await ctx.send(
-                embed=red_embed(
-                    description=f"{self.bot.no} No timezone set for {member.mention}. "
-                    "Use `@Lucent timezone Europe/London`."
-                )
-            )
-            return
-        try:
-            now = datetime.datetime.now(ZoneInfo(tz_name))
-        except (ValueError, KeyError):
-            await ctx.send(
-                embed=red_embed(
-                    description=f"{self.bot.no} `{tz_name}` is not a valid timezone."
-                )
-            )
-            return
-        await ctx.send(
-            embed=await ctx_embed(
-                ctx,
-                description=(
-                    f"\N{TIMER CLOCK} {member.mention}'s timezone is `{tz_name}`.\n"
-                    f"Current time: `{now.strftime('%d-%m-%Y %H:%M:%S %Z')}`"
-                ),
-            )
-        )
-
-    async def timezone_autocomplete(
-        self, interaction: discord.Interaction, current: str
-    ) -> list[app_commands.Choice[str]]:
-        names = _timezone_names()
-        current = current.casefold()
-        matches = [n for n in names if current in n.casefold()][:25]
-        return [app_commands.Choice(name=n, value=n) for n in matches]
-
-    @commands.hybrid_command(
-        name="premium",
-        help=_PREMIUM_HELP,
-        with_app_command=False,
-    )
-    async def premium(self, ctx: Context) -> None:
-        """Show the server's tier, billing status, usage and plan comparison."""
-        if ctx.guild is None:
-            await ctx.send(
-                embed=orange_embed(description="Plans and billing are server-only.")
-            )
-            return
-
-        tier = await self._tier(ctx.guild.id)
-        details = plan(tier)
-        next_tier = tier.next
-        paid = tier >= Tier.PLUS
-        row = None
-        usage = None
-        if self.bot.db is not None:
-            row = await self.bot.db.fetchrow(
-                "SELECT tier, status, current_period_end, cancel_at_period_end "
-                "FROM subscriptions WHERE guild_id=$1",
-                ctx.guild.id,
-            )
-            try:
-                usage = await self.bot.db.fetchrow(
-                    "SELECT "
-                    "(SELECT COUNT(*) FROM workflows "
-                    " WHERE guild_id=$1 AND enabled=TRUE) AS workflows_active, "
-                    "(SELECT COALESCE(MAX(jsonb_array_length(actions)), 0) "
-                    " FROM workflows WHERE guild_id=$1 AND enabled=TRUE) AS max_actions, "
-                    "(SELECT COUNT(*) FROM tags WHERE guild_id=$1) AS tags, "
-                    "(SELECT COUNT(*) FROM role_menus WHERE guild_id=$1) AS role_menus, "
-                    "(SELECT COALESCE(jsonb_array_length(automod->'thresholds'), 0) "
-                    " FROM automation_config WHERE guild_id=$1) AS thresholds",
-                    ctx.guild.id,
-                )
-            except Exception:
-                # Usage counts are informational; entitlements come from the service.
-                usage = None
-
-        em = (
-            golden_embed(title="Plans & Entitlement", timestamp=True)
-            if paid
-            else await ctx_embed(ctx, title="Plans & Entitlement", timestamp=True)
-        )
-        em.description = (
-            f"**Current tier:** {details.name} ({_plan_price(tier)})\n"
-            f"{details.tagline} {_PLAN_HIGHLIGHTS[tier]}"
-        )
-
-        status = str(_row_value(row, "status") or "none")
-        raw_cancel = _row_value(row, "cancel_at_period_end")
-        cancelling = raw_cancel is True or str(raw_cancel).casefold() in {
-            "true",
-            "t",
-            "1",
-            "yes",
-        }
-        period = _row_datetime(_row_value(row, "current_period_end"))
-        period_text = _relative_timestamp(period)
-        ended = period is not None and period <= datetime.datetime.now(
-            datetime.timezone.utc
-        )
-        billing = [f"**Status:** `{status}`"]
-        if status.casefold() in {"cancelled", "canceled"} or cancelling:
-            if paid and period_text is not None and not ended:
-                billing.append(
-                    "**Cancellation:** scheduled. "
-                    f"{details.name} access stays active until the end of the "
-                    f"current period ({period_text})."
-                )
-            elif ended and period_text is not None:
-                billing.append(
-                    f"**Cancellation:** took effect at period end ({period_text}); "
-                    "Free plan applies."
-                )
-            else:
-                billing.append("**Cancellation:** scheduled; no period end is on file.")
-        elif ended and period_text is not None:
-            billing.append(f"**Period:** ended {period_text}; Free plan applies.")
-        elif period_text is not None:
-            billing.append(f"**Renews:** {period_text}")
-        else:
-            billing.append("**Renewal:** no billing period on file.")
-        if row is None:
-            billing.append("No subscription record \u2014 the Free plan applies.")
-        em.add_field(name="Billing", value="\n".join(billing), inline=False)
-
-        usage_rows: list[tuple[str, int, Limit]] = [
-            (
-                "Active workflows",
-                _row_int(usage, "workflows_active"),
-                Limit.WORKFLOWS_ACTIVE,
-            ),
-            (
-                "Actions per workflow (highest configured)",
-                _row_int(usage, "max_actions"),
-                Limit.WORKFLOWS_ACTIONS,
-            ),
-            ("Tags", _row_int(usage, "tags"), Limit.TAGS_MAX),
-            ("Role menus", _row_int(usage, "role_menus"), Limit.ROLEMENUS_MAX),
-            (
-                "Warn thresholds",
-                _row_int(usage, "thresholds"),
-                Limit.AUTOMOD_THRESHOLDS,
-            ),
-        ]
-        em.add_field(
-            name="Usage & limits",
-            value="\n".join(
-                f"**{label}:** `{used}` / {_limit_text(limit, tier)}"
-                for label, used, limit in usage_rows
-            ),
-            inline=False,
-        )
-
-        comparison = _plan_comparison()
-        if next_tier is None and UPGRADE_URL:
-            comparison += f"\n[Compare plans]({UPGRADE_URL})"
-        em.add_field(name="Plan comparison", value=comparison, inline=False)
-        em.set_footer(
-            text="Cancelled paid plans keep their entitlement until current_period_end."
-        )
-        if self.bot.user:
-            em.set_thumbnail(url=self.bot.user.display_avatar.url)
-
-        if next_tier is not None and UPGRADE_URL:
-            view = ui.View(timeout=None)
-            view.add_item(
-                ui.Button(
-                    label=f"Upgrade to {plan(next_tier).name}",
-                    emoji="\N{SPARKLES}",
-                    url=UPGRADE_URL,
-                )
-            )
-            await ctx.send(embed=em, view=view)
-        else:
-            await ctx.send(embed=em)
-
-    @commands.hybrid_command(
-        name="invite", help="Add Lucent to a server.", with_app_command=False
-    )
-    async def invite(self, ctx: Context) -> None:
-        """Single onboarding panel for invites, support and source."""
-        view = ui.View(timeout=None)
-        if REG_INVITE:
-            view.add_item(
-                ui.Button(label="Invite", emoji="\N{LINK SYMBOL}", url=REG_INVITE)
-            )
-        if ADMIN_INVITE:
-            view.add_item(
-                ui.Button(label="Invite (Admin)", emoji="\N{GEAR}", url=ADMIN_INVITE)
-            )
-        if SUPPORT_SERVER:
-            view.add_item(
-                ui.Button(
-                    label="Support Server",
-                    emoji="\N{SPEECH BALLOON}",
-                    url=SUPPORT_SERVER,
-                )
-            )
-
-        description = (
-            "Add Lucent to your server and automate your moderation workflows."
-        )
-        if REG_INVITE:
-            description += f"\n\n**[Invite]({REG_INVITE})**"
-        if ADMIN_INVITE:
-            description += f"\n**[Invite with admin permissions]({ADMIN_INVITE})**"
-        if SUPPORT_SERVER:
-            description += f"\n**[Support Server]({SUPPORT_SERVER})**"
-        description += f"\n**[Source]({REPO_LINK})**"
-
-        em = await ctx_embed(
-            ctx,
-            title="About Lucent",
-            description=description,
-        )
-        await ctx.send(embed=em, view=view)
 
 
 async def setup(bot: Lucent) -> None:

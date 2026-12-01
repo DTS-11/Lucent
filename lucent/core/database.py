@@ -32,6 +32,7 @@ async def create_db_pool() -> asyncpg.Pool:
         ssl=ssl.create_default_context(),
         min_size=1,
         max_size=10,
+        max_inactive_connection_lifetime=60,
         command_timeout=30,
         server_settings={"application_name": "lucent"},
     )

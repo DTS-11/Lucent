@@ -424,7 +424,7 @@ class WorkflowEngine:
                 await self.repo.finish_task(task_id, "pending", next_run)
                 continue
             slot = str(payload.get("slot") or "schedule")
-            ctx = WorkflowContext.from_schedule(
+            ctx = TRIGGERS.from_schedule(
                 guild, slot=slot, timezone=str(config.get("timezone", "UTC"))
             )
             try:

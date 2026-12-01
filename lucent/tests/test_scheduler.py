@@ -34,7 +34,8 @@ def test_scheduler_starts_after_cancelled_handle() -> None:
         service.stop()
         await asyncio.sleep(0.01)
         assert not service._due_loop.is_running()
-        await asyncio.gather(first, second, return_exceptions=True)
+        pending = [t for t in (first, second) if t is not None]
+        await asyncio.gather(*pending, return_exceptions=True)
 
     asyncio.run(scenario())
 

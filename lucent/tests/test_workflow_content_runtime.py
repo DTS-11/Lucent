@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 from types import SimpleNamespace
+from typing import Any
 
 import discord
 
@@ -20,15 +21,15 @@ from workflows.triggers import TRIGGERS, WorkflowContext
 class FakeMessage:
     def __init__(self, content: str) -> None:
         self.content = content
-        self.author = SimpleNamespace(bot=False, id=10, mention="<@10>", name="user")
-        self.channel = SimpleNamespace(id=20)
+        self.author: Any = SimpleNamespace(bot=False, id=10, mention="<@10>", name="user")
+        self.channel: Any = SimpleNamespace(id=20)
         self.id = 30
         self.jump_url = "https://discord.test/message/30"
-        self.guild = SimpleNamespace(id=1, name="server")
+        self.guild: Any = SimpleNamespace(id=1, name="server")
 
 
 def test_message_edit_trigger_and_regex_condition_use_message_content() -> None:
-    message = FakeMessage("urgent: server is down")
+    message: Any = FakeMessage("urgent: server is down")
     ctx = TRIGGERS.from_message(message, "message_edit")
     workflow = validate_workflow(
         {
@@ -92,15 +93,15 @@ def test_plus_and_pro_action_allowances_and_pro_role_gate() -> None:
 
 
 def test_message_edit_gateway_adapter_dispatches_updated_content() -> None:
-    runner = WorkflowRunner.__new__(WorkflowRunner)
+    runner: Any = WorkflowRunner.__new__(WorkflowRunner)
     captured = []
 
     async def capture(ctx):
         captured.append(ctx)
 
     runner._dispatch = capture
-    before = FakeMessage("old")
-    after = FakeMessage("new text")
+    before: Any = FakeMessage("old")
+    after: Any = FakeMessage("new text")
     asyncio.run(WorkflowRunner.on_message_edit(runner, before, after))
     assert captured[0].trigger_type == "message_edit"
     assert captured[0].content() == "new text"
@@ -129,7 +130,7 @@ def test_message_content_workflow_reaches_action_runtime(monkeypatch) -> None:
         get_thread=lambda _id: None,
     )
     monkeypatch.setattr(discord, "TextChannel", FakeChannel)
-    message = FakeMessage("alert: outage")
+    message: Any = FakeMessage("alert: outage")
     message.guild = guild
     message.channel = channel
     ctx = TRIGGERS.from_message(message, "message_create")
@@ -151,3 +152,30 @@ def test_message_content_workflow_reaches_action_runtime(monkeypatch) -> None:
     )
     assert result.status == "success"
     assert sent == ["Saw: alert: outage"]
+
+
+def test_scheduled_workflows_retries_transient_db_connection_error() -> None:
+    import asyncpg
+
+    calls = 0
+
+    class FakeEngine:
+        async def ensure_schedules(self, guild_id: int) -> None:
+            return None
+
+        async def tick_schedules(self) -> list[object]:
+            nonlocal calls
+            calls += 1
+            if calls == 1:
+                raise asyncpg.ConnectionDoesNotExistError(
+                    "connection was closed in the middle of operation"
+                )
+            return []
+
+    runner: Any = WorkflowRunner.__new__(WorkflowRunner)
+    runner.bot = SimpleNamespace(guilds=[])
+    runner.engine = FakeEngine()
+    runner._schedules_ready = True
+
+    asyncio.run(WorkflowRunner._scheduled_workflows.coro(runner))
+    assert calls == 2

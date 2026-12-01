@@ -766,7 +766,7 @@ def _mod_active(cfg: dict, module: str) -> bool:
     return False
 
 
-def _default_module_config(modules: list[str]) -> dict:
+def _default_module_config(modules: tuple[str, ...] | list[str]) -> dict:
     return default_module_config(modules)
 
 

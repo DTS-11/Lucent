@@ -6,6 +6,8 @@ event logging, and cache cleanup when the bot leaves a guild.
 
 from __future__ import annotations
 
+import inspect
+
 import discord
 
 from core.bot import Lucent
@@ -106,7 +108,7 @@ class Events(Cog):
                 if callable(clear_cache):
                     try:
                         result = clear_cache(guild.id)
-                        if hasattr(result, "__await__"):
+                        if inspect.isawaitable(result):
                             await result
                     except TypeError:
                         clear_cache()

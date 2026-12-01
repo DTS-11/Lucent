@@ -7,6 +7,7 @@ from typing import Any
 
 LOG_MODULES = (
     "all",
+    "antialt",
     "automod",
     "guild",
     "integrations",
@@ -60,6 +61,11 @@ class LogService:
 
     async def get_modules(self, guild_id: int) -> list[str]:
         return list((await self.get(guild_id))["log_modules"])
+
+    async def is_enabled(self, guild_id: int, module: str) -> bool:
+        """Return whether ``module`` (or ``all``) is enabled for ``guild_id``."""
+        modules = {item.lower() for item in await self.get_modules(guild_id)}
+        return "all" in modules or module.lower() in modules
 
     async def set_channel(
         self,

@@ -9,11 +9,13 @@ dependencies = [
     "async-lru",
     "asyncpg",
     "chat-exporter",
+    "colorthief>=0.2.1",
     "discord-py",
     "emojis",
     "humanfriendly",
     "jishaku",
     "python-dotenv",
+    "requests>=2.34.2",
 ]
 
 [dependency-groups]

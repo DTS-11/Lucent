@@ -31,8 +31,12 @@ def premium(tier: Tier | Feature = Tier.PLUS):
     its minimum tier is looked up from the central feature table.
     """
 
-    feature = tier if isinstance(tier, Feature) else None
-    required = minimum_tier(feature) if feature is not None else tier
+    if isinstance(tier, Feature):
+        feature: Feature | None = tier
+        required: Tier = minimum_tier(tier)
+    else:
+        feature = None
+        required = tier
 
     async def predicate(ctx: Context) -> bool:
         if ctx.guild is None:

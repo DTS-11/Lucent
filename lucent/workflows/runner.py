@@ -11,6 +11,7 @@ import asyncio
 import logging
 from typing import Any
 
+import asyncpg
 import discord
 from discord.ext import tasks
 
@@ -236,13 +237,35 @@ class WorkflowRunner(Cog):
                 data.pop(key, None)
         return TRIGGERS.from_event(guild, trigger, data)
 
-    @tasks.loop(minutes=1)
-    async def _scheduled_workflows(self) -> None:
+    async def _run_scheduled_tick(self) -> None:
         if not self._schedules_ready:
             for guild in list(self.bot.guilds):
                 await self.engine.ensure_schedules(guild.id)
             self._schedules_ready = True
         await self.engine.tick_schedules()
+
+    @tasks.loop(minutes=1)
+    async def _scheduled_workflows(self) -> None:
+        transient = (
+            asyncpg.ConnectionDoesNotExistError,
+            asyncpg.InterfaceError,
+            OSError,
+        )
+        for attempt in range(2):
+            try:
+                await self._run_scheduled_tick()
+                return
+            except transient as exc:
+                if attempt == 0:
+                    logger.warning(
+                        "Transient DB error in _scheduled_workflows; retrying: %s",
+                        exc,
+                    )
+                    continue
+                logger.exception("Scheduled workflow tick failed after retry")
+            except Exception:
+                logger.exception("Scheduled workflow tick failed")
+                return
 
     @_scheduled_workflows.before_loop
     async def _before_scheduled(self) -> None:

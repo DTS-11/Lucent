@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import datetime
 import os
+from typing import Any
 
 import aiohttp
 import discord
@@ -27,7 +28,6 @@ __all__ = ["Lucent", "Tier", "INITIAL_EXTENSIONS", "SUB_EXTENSIONS"]
 
 INITIAL_EXTENSIONS = [
     "cogs.dev",
-    "cogs.emojis",
     "cogs.mod",
     "cogs.role_menus",
     "cogs.safety",
@@ -36,6 +36,7 @@ INITIAL_EXTENSIONS = [
     "cogs.tags",
     "cogs.templates",
     "cogs.tickets",
+    "cogs.utility",
     "cogs.workflows",
 ]
 
@@ -59,6 +60,10 @@ Source: [GitHub]({REPO_LINK})
 
 
 class Lucent(commands.Bot):
+    db: Any = None
+    session: Any = None
+    entitlements: EntitlementService  # type: ignore[assignment]  # pyright: ignore[reportIncompatibleMethodOverride]
+
     def __init__(self):
         # Voice-state logging does not need PyNaCl or davey.
         discord.VoiceClient.warn_nacl = False
@@ -173,7 +178,7 @@ class Lucent(commands.Bot):
 
         self.db = await create_db_pool()
         await run_migrations(self.db)
-        self.entitlements = EntitlementService(self.db)
+        self.entitlements = EntitlementService(self.db)  # pyright: ignore[reportIncompatibleMethodOverride]
 
         self.session = aiohttp.ClientSession()
 

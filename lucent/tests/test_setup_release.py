@@ -93,14 +93,19 @@ def test_setup_exposes_every_major_configuration_section() -> None:
 
 
 def test_setup_denies_users_without_manage_server() -> None:
+    from typing import Any, cast
+
     cog = Setup(_Bot())  # type: ignore[arg-type]
     interaction = _Interaction(manage_guild=False)
-    asyncio.run(cog.setup_command.callback(cog, interaction))
+    asyncio.run(cast(Any, cog.setup_command.callback)(cog, interaction))
+    assert interaction.response.payload is not None
     assert "Manage Server" in interaction.response.payload["embed"].description
     assert interaction.response.payload["ephemeral"] is True
 
 
 def test_log_module_select_persists_selected_events(monkeypatch) -> None:
+    from typing import Any, cast
+
     cog = Setup(_Bot())  # type: ignore[arg-type]
 
     class _Logs:
@@ -112,7 +117,8 @@ def test_log_module_select_persists_selected_events(monkeypatch) -> None:
         async def get(self, guild_id: int):
             return self.config
 
-    cog.logs = _Logs()  # type: ignore[assignment]
+    logs_stub = _Logs()
+    cog.logs = cast(Any, logs_stub)
 
     async def channels_embed(guild_id: int) -> discord.Embed:
         config = await cog.logs.get(guild_id)
@@ -128,8 +134,9 @@ def test_log_module_select_persists_selected_events(monkeypatch) -> None:
         _LogModuleSelect, "values", property(lambda self: ["mod", "joins"])
     )
     interaction = _Interaction()
-    asyncio.run(selector.callback(interaction))
-    assert cog.logs.config["log_modules"] == ["mod", "joins"]
+    asyncio.run(selector.callback(cast(Any, interaction)))
+    assert logs_stub.config["log_modules"] == ["mod", "joins"]
+    assert interaction.response.payload is not None
     assert interaction.response.payload["embed"].description == "mod, joins"
 
 
@@ -164,12 +171,15 @@ def test_overview_displays_live_values_from_services() -> None:
         async def get(self, guild_id: int):
             return {"log_channel_id": 700, "log_modules": ["mod", "joins"]}
 
-    cog.protection, cog.repo, cog.tickets, cog.logs = (
+    from typing import Any, cast
+
+    cog_any = cast(Any, cog)
+    cog_any.protection, cog_any.repo, cog_any.tickets, cog_any.logs = (
         _Protection(),
         _Repo(),
         _Tickets(),
         _Logs(),
-    )  # type: ignore[assignment]
+    )
 
     async def tier(guild_id: int) -> Tier:
         return Tier.PLUS
@@ -186,7 +196,7 @@ def test_overview_displays_live_values_from_services() -> None:
     cog.usage_counts = usage  # type: ignore[method-assign]
 
     embed = asyncio.run(cog.overview_embed(22))
-    text = "\n".join(field.value for field in embed.fields)
+    text = "\n".join(field.value or "" for field in embed.fields)
     assert "AutoMod: `on`" in text
     assert "Join-rate: `on`" in text
     assert "1 active / 2 total" in text

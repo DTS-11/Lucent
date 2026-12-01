@@ -114,6 +114,13 @@ async def ctx_embed(
 ) -> Embed:
     """Get a themed embed using context (auto-detects guild/premium)."""
 
+    if color is None:
+        cog = getattr(ctx, "cog", None) or getattr(
+            getattr(ctx, "command", None), "cog", None
+        )
+        cog_color = getattr(cog, "color", None)
+        if isinstance(cog_color, int):
+            color = cog_color
     if ctx.guild and ctx.bot.db:
         return await get_themed_embed(
             ctx.bot.db,

@@ -39,7 +39,8 @@ class _InteractionContext:
 
     @property
     def channel(self) -> discord.abc.Messageable | None:
-        return self.interaction.channel
+        ch = self.interaction.channel
+        return ch if isinstance(ch, discord.abc.Messageable) else None
 
     async def defer(self, *args: Any, **kwargs: Any) -> Any:
         """Mirror ``Context.defer`` for shared command bodies."""
@@ -154,14 +155,14 @@ class Mod(Cog, emoji=1268851270136107048):
     def __init__(self, bot: Lucent):
         self.bot: Lucent = bot
         self.moderation = get_moderation(bot)
-        self.logs = get_logs(bot)
+        self.log_service = get_logs(bot)
         self.protection = get_protection(bot)
         self.tickets = get_tickets(bot)
 
     def clear_log_config_cache(self, guild_id: int | None = None) -> None:
         """Invalidate the shared service caches that own this configuration."""
 
-        self.logs.invalidate(guild_id)
+        self.log_service.invalidate(guild_id)
         self.protection.invalidate(guild_id)
 
         for cog_name in ("GuildLogs", "AutoModConfig", "AntiAltsConfig"):
@@ -247,7 +248,7 @@ class Mod(Cog, emoji=1268851270136107048):
         if not ctx.guild or self.bot.db is None:
             return
 
-        await self.logs.set_channel(ctx.guild.id, channel.id, modules=["all"])
+        await self.log_service.set_channel(ctx.guild.id, channel.id, modules=["all"])
         self.clear_log_config_cache(ctx.guild.id)
 
         await ctx.send(
@@ -262,6 +263,7 @@ class Mod(Cog, emoji=1268851270136107048):
 
         **Available Modules**
         `All:` Log everything
+        `Antialt:` Log every anti-alt action
         `Automod:` Log every automod action
         `Guild:` Log every guild updates
         `Integrations:` Log every integration creations/updates/deletions
@@ -282,7 +284,7 @@ class Mod(Cog, emoji=1268851270136107048):
             return
 
         try:
-            enabled, removed = await self.logs.set_modules(ctx.guild.id, modules)
+            enabled, removed = await self.log_service.set_modules(ctx.guild.id, modules)
         except ValueError as exc:
             return await ctx.send(
                 embed=red_embed(
@@ -373,7 +375,7 @@ class Mod(Cog, emoji=1268851270136107048):
 
             automod_config = await self.protection.automod_enabled(guild.id)
             antialt_config = await self.protection.antialt_enabled(guild.id)
-            logs_channel_set = await self.logs.get_channel_id(guild.id)
+            logs_channel_set = await self.log_service.get_channel_id(guild.id)
 
             def check_enabled(val):
                 return f"{self.bot.yes} Enabled" if val else f"{self.bot.no} Disabled"

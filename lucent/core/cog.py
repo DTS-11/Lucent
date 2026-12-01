@@ -1,8 +1,8 @@
 """Shared cog base classes.
 
 Defines the project-specific ``Cog`` and ``CogMeta`` used to attach emoji
-metadata to command modules. Colors are static so imports never perform network
-or image-processing work.
+metadata to command modules. Emoji colors are computed on cog load, so imports
+never perform network or image-processing work.
 """
 
 from __future__ import annotations
@@ -12,6 +12,8 @@ from typing import Union
 from discord import Emoji, PartialEmoji
 from discord.ext.commands import Cog as DiscordCog
 from discord.ext.commands import CogMeta as DiscordCogMeta
+
+from utils.emoji_color import emoji_color
 
 DEFAULT_COG_COLOR = 0x456DD4
 
@@ -28,6 +30,14 @@ class CogMeta(DiscordCogMeta):
 
 class Cog(DiscordCog, metaclass=CogMeta):
     """Base cog that supports an optional emoji in the class declaration."""
+
+    async def cog_load(self) -> None:
+        """Cache the dominant color of this cog's custom emoji."""
+        session = getattr(self.bot, "session", None)  # type: ignore[attr-defined]
+        self._emoji_color = await emoji_color(
+            self.emoji, session, default=DEFAULT_COG_COLOR
+        )
+        await super().cog_load()
 
     @property
     def emoji(self) -> Union[Emoji, PartialEmoji, None]:
@@ -59,6 +69,6 @@ class Cog(DiscordCog, metaclass=CogMeta):
 
     @property
     def color(self) -> int:
-        """Static brand color for help and informational embeds."""
+        """Dominant color of this cog's custom emoji, or the brand fallback."""
 
-        return DEFAULT_COG_COLOR
+        return getattr(self, "_emoji_color", DEFAULT_COG_COLOR)

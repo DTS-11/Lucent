@@ -8,6 +8,7 @@ event with a structured payload for the workflow runner.
 from __future__ import annotations
 
 import datetime
+import inspect
 import re
 import time
 from collections import defaultdict
@@ -79,6 +80,39 @@ def _setting(module: str, settings: dict[str, Any], key: str) -> Any:
     return value if value is not None else module_defaults(module).get(key)
 
 
+async def _resolve_log_channel(
+    bot: Lucent, logs: Any, guild_id: int, module: str
+) -> discord.TextChannel | None:
+    """Resolve the guild log channel when ``module`` (or ``all``) is enabled."""
+    is_enabled = getattr(logs, "is_enabled", None)
+    if callable(is_enabled):
+        enabled_res = is_enabled(guild_id, module)
+        if inspect.isawaitable(enabled_res) and not await enabled_res:
+            return None
+    else:
+        get_modules = getattr(logs, "get_modules", None)
+        if callable(get_modules):
+            modules_res = get_modules(guild_id)
+            if inspect.isawaitable(modules_res):
+                modules = {item.lower() for item in await modules_res}
+                if "all" not in modules and module.lower() not in modules:
+                    return None
+
+    channel_id = await logs.get_channel_id(guild_id)
+    if not channel_id:
+        return None
+    guild = bot.get_guild(guild_id)
+    if not guild:
+        return None
+    try:
+        channel = guild.get_channel(channel_id) or await guild.fetch_channel(
+            channel_id
+        )
+    except (discord.Forbidden, discord.HTTPException, discord.NotFound):
+        return None
+    return channel if isinstance(channel, discord.TextChannel) else None
+
+
 class AntiAltsConfig(Cog):
     """Anti-Alt enforcement listener."""
 
@@ -100,19 +134,7 @@ class AntiAltsConfig(Cog):
         self.logs.invalidate(guild_id)
 
     async def _get_logs_channel(self, guild_id: int) -> discord.TextChannel | None:
-        channel_id = await self.logs.get_channel_id(guild_id)
-        if not channel_id:
-            return None
-        guild = self.bot.get_guild(guild_id)
-        if not guild:
-            return None
-        try:
-            channel = guild.get_channel(channel_id) or await guild.fetch_channel(
-                channel_id
-            )
-        except (discord.Forbidden, discord.HTTPException, discord.NotFound):
-            return None
-        return channel if isinstance(channel, discord.TextChannel) else None
+        return await _resolve_log_channel(self.bot, self.logs, guild_id, "antialt")
 
     async def _is_enabled(self, guild_id: int) -> bool:
         return await self.protection.antialt_enabled(guild_id)
@@ -300,25 +322,16 @@ class AutoModConfig(Cog):
     async def cog_unload(self) -> None:
         self.scheduler.stop()
 
+    async def _alert(self, guild: discord.Guild, payload: dict[str, Any]) -> None:
+        self.bot.dispatch("safety_alert", guild, payload)
+
     def clear_config_cache(self, guild_id: int | None = None) -> None:
         self.protection.invalidate(guild_id)
         self.logs.invalidate(guild_id)
 
     # Compatibility wrappers: other cogs still call these by name.
     async def _get_logs_channel(self, guild_id: int) -> discord.TextChannel | None:
-        channel_id = await self.logs.get_channel_id(guild_id)
-        if not channel_id:
-            return None
-        guild = self.bot.get_guild(guild_id)
-        if not guild:
-            return None
-        try:
-            channel = guild.get_channel(channel_id) or await guild.fetch_channel(
-                channel_id
-            )
-        except (discord.Forbidden, discord.HTTPException, discord.NotFound):
-            return None
-        return channel if isinstance(channel, discord.TextChannel) else None
+        return await _resolve_log_channel(self.bot, self.logs, guild_id, "automod")
 
     async def _is_enabled(self, guild_id: int) -> bool:
         return await self.protection.automod_enabled(guild_id)

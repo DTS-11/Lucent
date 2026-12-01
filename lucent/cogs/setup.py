@@ -8,9 +8,10 @@ remains available through the mention commands surfaced by ``/help`` and
 
 from __future__ import annotations
 
+import inspect
 import json
 import logging
-from typing import Any
+from typing import Any, cast
 
 import discord
 from discord import ButtonStyle, Interaction, SelectOption, app_commands, ui
@@ -213,19 +214,21 @@ class AntiAltModal(ui.Modal, title="Anti-Alt settings"):
                 int(self.restricted_role.value) if self.restricted_role.value else None
             )
         except ValueError:
-            return await interaction.response.send_message(
+            await interaction.response.send_message(
                 "Enter whole numbers for age, level, and role ID.", ephemeral=True
             )
+            return
         guild = interaction.guild
         if (
             not 1 <= age <= 36500
             or level not in (1, 2, 3)
             or (role_id and (guild is None or guild.get_role(role_id) is None))
         ):
-            return await interaction.response.send_message(
+            await interaction.response.send_message(
                 "Use an age from 1–36500 days, level 1–3, and a role from this server.",
                 ephemeral=True,
             )
+            return
         config = await self.cog.protection.antialt(self.guild_id)
         config.update(enabled=True, min_age=age, level=level, restricted_role=role_id)
         await self.cog.protection.set_antialt(self.guild_id, config)
@@ -252,30 +255,34 @@ class ModuleSettingsModal(ui.Modal, title="Protection module settings"):
         try:
             values = json.loads(self.settings_json.value or "{}")
         except json.JSONDecodeError:
-            return await interaction.response.send_message(
+            await interaction.response.send_message(
                 "Enter valid JSON settings.", ephemeral=True
             )
+            return
         if not isinstance(values, dict) or "enabled" in values:
-            return await interaction.response.send_message(
+            await interaction.response.send_message(
                 "Settings must be a JSON object; use the module toggle to enable it.",
                 ephemeral=True,
             )
+            return
         unsupported = set(values) - set(module_defaults(self.module))
         if unsupported:
             names = ", ".join(sorted(unsupported))
-            return await interaction.response.send_message(
+            await interaction.response.send_message(
                 f"Unsupported settings for `{self.module}`: {names}.", ephemeral=True
             )
+            return
         tier = await self.cog.tier(self.guild_id)
         required = max(
             self.cog.protection.required_tier(self.module),
             minimum_tier(Feature.AUTOMOD_ADVANCED_SETTINGS),
         )
         if tier < required:
-            return await interaction.response.send_message(
+            await interaction.response.send_message(
                 f"Changing module thresholds requires {plan(required).name}. {UPGRADE_URL}",
                 ephemeral=True,
             )
+            return
         config = await self.cog.protection.automod(self.guild_id)
         config[self.module] = {**(config.get(self.module) or {}), **values}
         await self.cog.protection.set_automod(self.guild_id, config)
@@ -297,18 +304,21 @@ class ModerationDefaultsModal(ui.Modal, title="Moderation defaults"):
         try:
             days = int(self.warn_decay.value)
         except ValueError:
-            return await interaction.response.send_message(
+            await interaction.response.send_message(
                 "Enter a whole number of days.", ephemeral=True
             )
+            return
         if not 0 <= days <= 3650:
-            return await interaction.response.send_message(
+            await interaction.response.send_message(
                 "Use a value from 0 to 3650 days.", ephemeral=True
             )
+            return
         tier = await self.cog.tier(self.guild_id)
         if days and tier < Tier.PRO:
-            return await interaction.response.send_message(
+            await interaction.response.send_message(
                 f"Warning decay requires Pro. {UPGRADE_URL}", ephemeral=True
             )
+            return
         config = await self.cog.protection.automod(self.guild_id)
         config["warn_decay_days"] = days
         await self.cog.protection.set_automod(self.guild_id, config)
@@ -341,9 +351,10 @@ class WarningThresholdModal(ui.Modal, title="Add warning threshold"):
             duration = int(self.duration.value) if self.duration.value else None
             unban_days = int(self.unban_days.value) if self.unban_days.value else None
         except ValueError:
-            return await interaction.response.send_message(
+            await interaction.response.send_message(
                 "Warn count and durations must be whole numbers.", ephemeral=True
             )
+            return
         action = self.action.value.casefold()
         allowed = {"timeout", "kick", "ban", "tempban", "role_add", "role_remove"}
         if (
@@ -352,10 +363,11 @@ class WarningThresholdModal(ui.Modal, title="Add warning threshold"):
             or (duration is not None and duration < 1)
             or (unban_days is not None and unban_days < 1)
         ):
-            return await interaction.response.send_message(
+            await interaction.response.send_message(
                 "Check the warn count, action, and positive duration values.",
                 ephemeral=True,
             )
+            return
         tier = await self.cog.tier(self.guild_id)
         existing = await self.cog.protection.thresholds(self.guild_id)
         cap = limit_for_tier(Limit.AUTOMOD_THRESHOLDS, tier)
@@ -364,15 +376,17 @@ class WarningThresholdModal(ui.Modal, title="Add warning threshold"):
             and len([item for item in existing if int(item.get("warns", 0)) != warns])
             >= cap
         ):
-            return await interaction.response.send_message(
+            await interaction.response.send_message(
                 quota_message(Limit.AUTOMOD_THRESHOLDS, tier, used=len(existing))
                 + f"\n{UPGRADE_URL}",
                 ephemeral=True,
             )
+            return
         if action in {"tempban", "role_add", "role_remove"} and tier < Tier.PRO:
-            return await interaction.response.send_message(
+            await interaction.response.send_message(
                 f"That action requires Pro. {UPGRADE_URL}", ephemeral=True
             )
+            return
         entry: dict[str, Any] = {"warns": warns, "action": action}
         if duration is not None:
             entry["duration"] = duration
@@ -404,32 +418,37 @@ class TicketPanelModal(ui.Modal, title="Create ticket panel"):
     async def on_submit(self, interaction: Interaction) -> None:
         guild = interaction.guild
         if guild is None:
-            return await interaction.response.send_message(
+            await interaction.response.send_message(
                 "Use this in a server.", ephemeral=True
             )
+            return
         try:
             channel_id = int(self.channel_id.value)
             role_id = (
                 int(self.staff_role_id.value) if self.staff_role_id.value else None
             )
         except ValueError:
-            return await interaction.response.send_message(
+            await interaction.response.send_message(
                 "Channel and role IDs must be numbers.", ephemeral=True
             )
+            return
         channel = guild.get_channel(channel_id)
         role = guild.get_role(role_id) if role_id else None
         if not isinstance(channel, discord.TextChannel) or (role_id and role is None):
-            return await interaction.response.send_message(
+            await interaction.response.send_message(
                 "Choose a valid text channel and staff role ID.", ephemeral=True
             )
-        if not interaction.user.guild_permissions.manage_threads:
-            return await interaction.response.send_message(
+            return
+        if not isinstance(interaction.user, discord.Member) or not interaction.user.guild_permissions.manage_threads:
+            await interaction.response.send_message(
                 "You need Manage Threads to create a ticket panel.", ephemeral=True
             )
+            return
         if not channel.permissions_for(guild.me).send_messages:
-            return await interaction.response.send_message(
+            await interaction.response.send_message(
                 "I need permission to send messages in that channel.", ephemeral=True
             )
+            return
         await interaction.response.defer(ephemeral=True)
         embed = discord.Embed(
             title="Support Tickets",
@@ -718,21 +737,28 @@ class _VerificationSelect(ui.Select):
 
     async def callback(self, interaction: Interaction) -> None:
         guild = interaction.guild
-        if guild is None or not interaction.user.guild_permissions.manage_guild:
-            return await interaction.response.send_message(
+        if (
+            guild is None
+            or not isinstance(interaction.user, discord.Member)
+            or not interaction.user.guild_permissions.manage_guild
+        ):
+            await interaction.response.send_message(
                 "You need Manage Server to change this setting.", ephemeral=True
             )
+            return
         bot_member = guild.me
         if bot_member is None or not bot_member.guild_permissions.manage_guild:
-            return await interaction.response.send_message(
+            await interaction.response.send_message(
                 "Lucent needs Manage Server to change the verification level.",
                 ephemeral=True,
             )
+            return
         level = getattr(discord.VerificationLevel, self.values[0], None)
         if level is None:
-            return await interaction.response.send_message(
+            await interaction.response.send_message(
                 "Choose a valid verification level.", ephemeral=True
             )
+            return
         await interaction.response.defer()
         try:
             await guild.edit(
@@ -1345,7 +1371,7 @@ class ViewSetupView(SetupView):
         )
 
 
-class Setup(Cog, emoji="\N{GEAR}"):
+class Setup(Cog, emoji=1497265278550016110):
     """Discord-native configuration surfaces."""
 
     def __init__(self, bot: Lucent) -> None:
@@ -1371,8 +1397,9 @@ class Setup(Cog, emoji="\N{GEAR}"):
         if not callable(fetchval):
             return 0
         try:
-            value = await fetchval(sql, guild_id)
-            return max(0, int(value or 0))
+            res = fetchval(sql, guild_id)
+            value = await res if inspect.isawaitable(res) else res
+            return max(0, int(cast(Any, value) or 0))
         except Exception:
             return 0
 
@@ -1414,7 +1441,9 @@ class Setup(Cog, emoji="\N{GEAR}"):
         engine = getattr(runner, "engine", None)
         ensure = getattr(engine, "ensure_schedules", None)
         if callable(ensure):
-            await ensure(guild_id)
+            res = ensure(guild_id)
+            if inspect.isawaitable(res):
+                await res
 
     async def safety_embed(self, guild_id: int) -> discord.Embed:
         automod = await self.protection.automod(guild_id)
@@ -1511,7 +1540,8 @@ class Setup(Cog, emoji="\N{GEAR}"):
         channel = self.bot.get_channel(channel_id) if channel_id else None
         em = green_embed(title="Channel Configuration", timestamp=True)
         em.add_field(
-            name="Log channel", value=channel.mention if channel else "not set"
+            name="Log channel",
+            value=getattr(channel, "mention", None) or (f"`{channel_id}`" if channel_id else "not set"),
         )
         em.add_field(
             name="Log modules",
@@ -1603,9 +1633,10 @@ class Setup(Cog, emoji="\N{GEAR}"):
             for module in ALL_MODULES
             if (automod.get(module) or {}).get("enabled")
         ]
+        log_channel_id = logs.get("log_channel_id")
         log_channel = (
-            self.bot.get_channel(logs.get("log_channel_id"))
-            if logs.get("log_channel_id")
+            self.bot.get_channel(int(log_channel_id))
+            if log_channel_id is not None
             else None
         )
         active_workflows = sum(bool(row.get("enabled")) for row in rows)
@@ -1637,9 +1668,8 @@ class Setup(Cog, emoji="\N{GEAR}"):
             inline=True,
         )
         channel_value = (
-            log_channel.mention
-            if log_channel
-            else (
+            getattr(log_channel, "mention", None)
+            or (
                 f"`{logs['log_channel_id']}`"
                 if logs.get("log_channel_id")
                 else "not set"
@@ -1671,7 +1701,7 @@ class Setup(Cog, emoji="\N{GEAR}"):
     async def setup_command(self, interaction: discord.Interaction) -> None:
         """Open the interactive configuration hub."""
         assert interaction.guild is not None
-        perms = interaction.user.guild_permissions if interaction.user else None
+        perms = getattr(interaction.user, "guild_permissions", None)
         if perms is None or not perms.manage_guild:
             await interaction.response.send_message(
                 embed=red_embed(description="You need Manage Server to use /setup."),
@@ -1695,7 +1725,7 @@ class Setup(Cog, emoji="\N{GEAR}"):
     async def view_setup(self, interaction: discord.Interaction) -> None:
         """Browse the current configuration for this server."""
         assert interaction.guild is not None
-        perms = interaction.user.guild_permissions if interaction.user else None
+        perms = getattr(interaction.user, "guild_permissions", None)
         if perms is None or not perms.manage_guild:
             await interaction.response.send_message(
                 embed=red_embed(
