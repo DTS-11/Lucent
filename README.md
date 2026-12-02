@@ -104,6 +104,12 @@ Entitlements are database-driven from the subscription record; no Polar product 
 - 🛠️ The owner-only `jishaku` tooling is installed and loaded by default; set `ENABLE_JISHAKU=0` in `.env` to disable it.
 - 🧪 Set `TEST_BOT` to a second bot token to run in test mode; that automatically uses `TEST_PG_URL` instead of `PG_URL`. With `TEST_BOT` unset, `TOKEN` and `PG_URL` are used.
 
+## • License & Legal
+
+- 📜 **Bot Source Code:** Source-available under the [Lucent Source-Available License](./LICENSE) (not OSI-certified open source). You may inspect, modify, and self-host Lucent for servers you own or control; operating a public or third-party hosted bot service is prohibited.
+- 🖥️ **Web Dashboard (`lucentbot.app`):** Proprietary and closed-source.
+- ⚖️ [Terms of Service](./TERMS_OF_SERVICE.md) · 🔒 [Privacy Policy](./PRIVACY_POLICY.md)
+
 ## • Links
 
 - 💬 [Support server](https://discord.gg/WhNVDTF)
