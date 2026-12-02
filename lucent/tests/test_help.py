@@ -174,7 +174,7 @@ def test_home_help_embed_displays_each_cog_with_emoji_and_description() -> None:
         asyncio.run(bot.close())
 
 
-def test_help_autocomplete_only_returns_modules_with_emoji_and_description() -> None:
+def test_help_autocomplete_only_returns_module_names() -> None:
     bot = _loaded_bot(*INITIAL_EXTENSIONS)
     try:
         help_cog: Any = bot.get_cog("help")
@@ -186,10 +186,7 @@ def test_help_autocomplete_only_returns_modules_with_emoji_and_description() -> 
         assert {choice.value for choice in choices} == set(modules)
         for choice in choices:
             module = modules[choice.value]
-            assert str(module.emoji) in choice.name
-            assert module.name in choice.name
-            if module.description:
-                assert module.description[:20] in choice.name
+            assert choice.name == module.name
 
         filtered = asyncio.run(help_cog.help_autocomplete(interaction, "ticket"))
         assert [choice.value for choice in filtered] == ["Tickets"]

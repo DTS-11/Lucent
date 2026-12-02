@@ -769,23 +769,15 @@ class Help(Cog, emoji="\N{INFORMATION SOURCE}"):
     async def help_autocomplete(
         self, interaction: discord.Interaction, current: str
     ) -> list[app_commands.Choice[str]]:
-        """Suggest modules with their emoji, name, and description."""
+        """Suggest module names."""
         needle = current.strip().casefold().lstrip("/")
         choices: list[app_commands.Choice[str]] = []
         for module in _build_modules(self.bot).values():
-            if (
-                needle
-                and needle not in module.name.casefold()
-                and needle not in module.description.casefold()
-            ):
+            if needle and needle not in module.name.casefold():
                 continue
-            label = f"{_emoji_text(module.emoji)} {module.name}".strip()
-            display = (
-                f"{label} \u2014 {module.description}" if module.description else label
-            )
             choices.append(
                 app_commands.Choice(
-                    name=_truncate(display, 100),
+                    name=_truncate(module.name, 100),
                     value=module.name[:100],
                 )
             )
