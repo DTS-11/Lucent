@@ -75,5 +75,4 @@ If you changed cogs, also load all extensions in a smoke test with `bot.db` set 
 
 ## Notes
 
-Lucent is open source for educational and development purposes. Keep credits, license, and
-attribution intact. Do not reuse the Lucent name or logo in derivative bots.
+Lucent's bot source code is **source-available** (not OSI-certified open source) under [LICENSE](./LICENSE). You may inspect, modify, and self-host it for servers you own or control, but public or third-party hosted bot operation is prohibited. Keep credits, license, and attribution intact, and do not reuse the Lucent name or logo in derivative bots.
