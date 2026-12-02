@@ -34,6 +34,7 @@ from services.protection import (
     PRO_MODULES,
     ProtectionService,
     default_module_config,
+    enabled_modules,
 )
 from utils.config import UPGRADE_URL
 from utils.custom_checks import premium
@@ -821,12 +822,20 @@ def _build_automod_status_embed(
     can_read_message_content: bool = True,
 ) -> discord.Embed:
     tier_label = plan(tier).name
+    module_cap = limit_for_tier(Limit.AUTOMOD_MODULES, tier)
+    active_count = len(enabled_modules(module_config))
+    limit_line = (
+        f"\n**Active Modules:** {active_count} / {module_cap}"
+        if module_cap is not None
+        else ""
+    )
 
     em.title = "<:wrench:1268855253768339476>  AutoMod Configuration"
     em.description = (
         f"**Status:** {f'{bot_yes} Enabled' if enabled else f'{bot_no} Disabled'}\n"
         f"**Plan:** {tier_label}\n"
         f"**Server:** {guild.name}"
+        f"{limit_line}"
     )
 
     def module_line(module: str, locked: bool = False) -> str:
@@ -959,7 +968,7 @@ class AutoModeration(Cog, emoji=1268880500248936491):
             value=(
                 "`@Lucent automod` — full configuration summary\n"
                 "`@Lucent automod enable` / `disable` — toggle system\n"
-                "`@Lucent automod enable <module>` — enable a module\n"
+                "`@Lucent automod enable <module>` — enable a module  **[Plus: unlimited / Free: 1]**\n"
                 "`@Lucent automod disable <module>` — disable a module\n"
                 "`@Lucent automod modules` — bulk module manager  **[Plus]**\n"
                 "`@Lucent automod thresholds` — warn thresholds  **[Plus: unlimited / Free: 1]**\n"
@@ -996,6 +1005,32 @@ class AutoModeration(Cog, emoji=1268880500248936491):
 
             tier = await _guild_tier(self.bot, ctx.guild.id)
             configurable = _modules_for_tier(tier, True)
+            module_cap = limit_for_tier(Limit.AUTOMOD_MODULES, tier)
+            if module_cap is not None:
+                active = enabled_modules(config_data)
+                chosen: str | None = None
+                if not active and configurable:
+                    chosen = configurable[0]
+                    entry = config_data.get(chosen, {})
+                    default_entry = _default_module_config((chosen,))[chosen]
+                    config_data[chosen] = (
+                        {**default_entry, **entry}
+                        if isinstance(entry, dict)
+                        else default_entry
+                    )
+                await self._upsert_config(ctx.guild.id, config_data, enabled=True)
+                note = (
+                    f" Enabled `{chosen.replace('_', ' ').title()}` "
+                    f"({plan(tier).name} limit: {module_cap} active module)."
+                    if chosen
+                    else ""
+                )
+                return await ctx.send(
+                    embed=green_embed(
+                        description=f"{self.bot.yes} AutoMod **enabled**.{note}"
+                    )
+                )
+
             for mod, default_entry in _default_module_config(configurable).items():
                 entry = config_data.get(mod, {})
                 if isinstance(entry, dict):
@@ -1036,6 +1071,20 @@ class AutoModeration(Cog, emoji=1268880500248936491):
 
         row = await self._get_row(ctx.guild.id)
         cfg: dict = dict(row.get("config") or {})
+        module_cap = limit_for_tier(Limit.AUTOMOD_MODULES, tier)
+        if module_cap is not None and not _mod_active(cfg, module):
+            active = enabled_modules(cfg)
+            if len(active) >= module_cap:
+                return await ctx.send(
+                    embed=orange_embed(
+                        description=(
+                            f"🔒 {quota_message(Limit.AUTOMOD_MODULES, tier, used=len(active))}\n"
+                            "Disable an active module first with `@Lucent automod disable <module>`, "
+                            f"or [compare plans]({UPGRADE_URL})."
+                        )
+                    )
+                )
+
         entry = cfg.get(module, {})
         cfg[module] = {**(entry if isinstance(entry, dict) else {}), "enabled": True}
 

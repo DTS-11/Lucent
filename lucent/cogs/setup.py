@@ -36,6 +36,8 @@ from services.protection import (
     ALL_MODULES,
     CONTENT_MODULES,
     METADATA_MODULES,
+    enabled_modules,
+    is_module_enabled,
     module_defaults,
 )
 from utils.config import UPGRADE_URL
@@ -117,6 +119,7 @@ _PLAN_LIMITS = (
     (Limit.WORKFLOWS_ACTIONS, "actions"),
     (Limit.TAGS_MAX, "tags"),
     (Limit.ROLEMENUS_MAX, "role menus"),
+    (Limit.AUTOMOD_MODULES, "automod modules"),
     (Limit.AUTOMOD_THRESHOLDS, "warn thresholds"),
 )
 
@@ -163,6 +166,7 @@ def _usage_lines(tier: Tier, counts: dict[Limit, int]) -> str:
             f"Actions per workflow: {_cap(Limit.WORKFLOWS_ACTIONS, tier)}",
             f"Tags: {_usage(Limit.TAGS_MAX, tier, counts.get(Limit.TAGS_MAX, 0))}",
             f"Role menus: {_usage(Limit.ROLEMENUS_MAX, tier, counts.get(Limit.ROLEMENUS_MAX, 0))}",
+            f"AutoMod modules: {_usage(Limit.AUTOMOD_MODULES, tier, counts.get(Limit.AUTOMOD_MODULES, 0))}",
             f"Warn thresholds: {_usage(Limit.AUTOMOD_THRESHOLDS, tier, counts.get(Limit.AUTOMOD_THRESHOLDS, 0))}",
         )
     )
@@ -886,15 +890,29 @@ class SetupSafetyView(SetupView):
             )
             return
 
-        current = await self.parent.cog.protection.module_enabled(
-            self.parent.guild_id, module
-        )
+        config = await self.parent.cog.protection.automod(self.parent.guild_id)
+        current = is_module_enabled(config, module)
+        if not current:
+            cap = limit_for_tier(Limit.AUTOMOD_MODULES, tier)
+            if cap is not None:
+                active = enabled_modules(config)
+                if len(active) >= cap:
+                    await interaction.followup.send(
+                        embed=orange_embed(
+                            description=(
+                                f"🔒 {quota_message(Limit.AUTOMOD_MODULES, tier, used=len(active))}\n"
+                                f"Disable an active module first, or [compare plans]({UPGRADE_URL})."
+                            )
+                        ),
+                        ephemeral=True,
+                    )
+                    return
 
-        def mutate(config: dict[str, Any]) -> None:
-            entry = dict(config.get(module) or {})
+        def mutate(cfg: dict[str, Any]) -> None:
+            entry = dict(cfg.get(module) or {})
             entry["enabled"] = not current
-            config[module] = entry
-            config["enabled"] = True
+            cfg[module] = entry
+            cfg["enabled"] = True
 
         await self.parent.cog.protection.update(self.parent.guild_id, "automod", mutate)
         state = "enabled" if not current else "disabled"
@@ -1408,11 +1426,13 @@ class Setup(Cog, emoji=1497265275777716264):
             counts[limit] = await self._db_count(sql, guild_id)
         try:
             automod = await self.protection.automod(guild_id)
+            counts[Limit.AUTOMOD_MODULES] = len(enabled_modules(automod))
             thresholds = automod.get("thresholds") or []
             counts[Limit.AUTOMOD_THRESHOLDS] = (
                 len(thresholds) if isinstance(thresholds, list) else 0
             )
         except Exception:
+            counts[Limit.AUTOMOD_MODULES] = 0
             counts[Limit.AUTOMOD_THRESHOLDS] = 0
         return counts
 

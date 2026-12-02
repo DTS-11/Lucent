@@ -46,6 +46,7 @@ _LIMIT_LABELS: dict[Limit, str] = {
     Limit.WORKFLOWS_ACTIONS: "actions/workflow",
     Limit.TAGS_MAX: "tags",
     Limit.ROLEMENUS_MAX: "role menus",
+    Limit.AUTOMOD_MODULES: "automod modules",
     Limit.AUTOMOD_THRESHOLDS: "warn thresholds",
 }
 _PLAN_HIGHLIGHTS: dict[Tier, str] = {

@@ -90,6 +90,7 @@ class Limit(str, Enum):
     WORKFLOWS_ACTIONS = "workflows.actions"
     TAGS_MAX = "tags.max"
     ROLEMENUS_MAX = "rolemenus.max"
+    AUTOMOD_MODULES = "automod.modules"
     AUTOMOD_THRESHOLDS = "automod.thresholds"
 
     def __str__(self) -> str:
@@ -165,6 +166,11 @@ _LIMIT_VALUES: dict[Limit, dict[Tier, int | None]] = {
         Tier.PLUS: 15,
         Tier.PRO: 100,
     },
+    Limit.AUTOMOD_MODULES: {
+        Tier.FREE: 1,
+        Tier.PLUS: None,
+        Tier.PRO: None,
+    },
     Limit.AUTOMOD_THRESHOLDS: {
         Tier.FREE: 1,
         Tier.PLUS: None,
@@ -216,6 +222,7 @@ _LIMIT_LABELS: dict[Limit, str] = {
     Limit.WORKFLOWS_ACTIONS: "actions per workflow",
     Limit.TAGS_MAX: "tags",
     Limit.ROLEMENUS_MAX: "role menus",
+    Limit.AUTOMOD_MODULES: "automod modules",
     Limit.AUTOMOD_THRESHOLDS: "warn thresholds",
 }
 

@@ -61,17 +61,32 @@
 | Actions per workflow | 2 | 5 | 20 (absolute schema cap) |
 | Tags | 25 | 50 | 250 |
 | Role menus | 3 | 15 | 100 |
+| AutoMod modules | 1 | Unlimited | Unlimited |
+| Warn thresholds | 1 | Unlimited | Unlimited |
 | Core moderation, warnings/cases, free-supported protection | ✅ | ✅ | ✅ |
 | Core tickets/logging | ✅ | ✅ | ✅ |
 | `setup` / `view_setup`, `help`, mention commands, context menus | ✅ | ✅ | ✅ |
-| Advanced conditions/actions/config | — | ✅ | ✅ |
-| Advanced AutoMod/protection modules & overrides | — | ✅ | ✅ |
-| Unlimited warn thresholds, bulk warning clear | — | ✅ | ✅ |
-| Advanced ticket/config options | — | ✅ | ✅ |
-| Tempban, advanced role actions | — | — | ✅ |
-| Full protection/lockdown config | — | — | ✅ |
+| Multiple AutoMod modules & bulk module manager | — | ✅ | ✅ |
+| Plus AutoMod modules, per-channel overrides & module settings | — | ✅ | ✅ |
+| Advanced workflow conditions/actions | — | ✅ | ✅ |
+| Advanced role menu configuration & ticket transcripts | — | ✅ | ✅ |
+| Unlimited warn thresholds, bulk warning clear & advanced logging | — | ✅ | ✅ |
+| Tempban & role-action thresholds (`role_add`, `role_remove`) | — | — | ✅ |
+| `join_rate` protection/lockdown config & warn decay | — | — | ✅ |
+| Role menu selection limits & full workflow capabilities | — | — | ✅ |
 | Insights/analytics (`@Lucent insights`) | — | — | ✅ |
 | Highest configuration and workflow limits | — | — | ✅ |
+
+### Tier-exclusive features
+
+- **Plus & Pro:**
+  - **AutoMod:** Enable multiple AutoMod modules simultaneously (Free is limited to 1 active module), use the bulk module manager (`@Lucent automod modules`), unlock Plus modules (`username_filter`, `default_avatar`, plus content-dependent `newline_spam`, `repeated_chars`, `scam_links`), configure per-channel overrides (`@Lucent automod override`), tweak module settings (`@Lucent automod settings`), and stack unlimited warn thresholds.
+  - **Workflows & Automation:** Advanced workflow conditions and actions.
+  - **Moderation, Tickets & Logging:** Advanced moderation tools (such as bulk warning clear), ticket transcripts, advanced role menu configuration, and advanced logging/protection settings.
+- **Pro only:**
+  - **Protection & AutoMod:** `join_rate` raid detection and auto-lockdown settings, warn decay (`@Lucent automod decay <days>`), and `tempban` / `role_add` / `role_remove` threshold actions.
+  - **Moderation & Role Menus:** `@Lucent tempban` and role menu selection limits.
+  - **Workflows & Analytics:** Full workflow capabilities, server insights/analytics (`@Lucent insights`), and reserved workflow execution history.
 
 Workflow execution logs/history are not shipped yet; they are reserved for the Pro tier when implemented. Content-dependent scanners and workflow features are unavailable on every tier until Message Content Intent access exists; see below.
 

@@ -176,6 +176,12 @@ def is_module_enabled(
     return False
 
 
+def enabled_modules(config: dict[str, Any]) -> list[str]:
+    """Return the ordered list of globally enabled AutoMod modules."""
+
+    return [module for module in ALL_MODULES if is_module_enabled(config, module)]
+
+
 def _parse_jsonb(value: Any) -> dict[str, Any]:
     if value is None:
         return {}

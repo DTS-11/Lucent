@@ -119,6 +119,7 @@ def test_tier_order_and_plan_metadata() -> None:
         (Limit.WORKFLOWS_ACTIONS, (2, 5, 20)),
         (Limit.TAGS_MAX, (25, 50, 250)),
         (Limit.ROLEMENUS_MAX, (3, 15, 100)),
+        (Limit.AUTOMOD_MODULES, (1, None, None)),
         (Limit.AUTOMOD_THRESHOLDS, (1, None, None)),
     ],
 )
@@ -174,6 +175,8 @@ def test_upgrade_boundaries() -> None:
     assert upgrade_tier(Limit.WORKFLOWS_ACTIVE, Tier.FREE) is Tier.PLUS
     assert upgrade_tier(Limit.WORKFLOWS_ACTIONS, Tier.PLUS) is Tier.PRO
     assert upgrade_tier(Limit.TAGS_MAX, Tier.PRO) is None
+    assert upgrade_tier(Limit.AUTOMOD_MODULES, Tier.FREE) is Tier.PLUS
+    assert upgrade_tier(Limit.AUTOMOD_MODULES, Tier.PLUS) is None
     assert upgrade_tier(Limit.AUTOMOD_THRESHOLDS, Tier.PLUS) is None
     assert upgrade_tier(Feature.MODERATION_TEMPBAN, Tier.FREE) is Tier.PRO
     assert upgrade_tier(Feature.WORKFLOWS_ACTIVE, Tier.FREE) is None
