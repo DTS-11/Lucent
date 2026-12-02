@@ -54,39 +54,45 @@
 
 ## • Plans
 
-| | 🆓 Free `$0` | 💠 Plus `$7/month` | 🚀 Pro `$15/month` |
+| Feature / Quota | 🆓 Free (`$0`) | 💠 Plus (`$7/month`) | 🚀 Pro (`$15/month`) |
 |---|---|---|---|
 | Stored tier | `0` | `1` | `2` |
 | Active workflows | 5 | 25 | Unlimited |
-| Actions per workflow | 2 | 5 | 20 (absolute schema cap) |
+| Actions per workflow | 2 | 5 | 20 (schema cap) |
 | Tags | 25 | 50 | 250 |
 | Role menus | 3 | 15 | 100 |
-| AutoMod modules | 1 | Unlimited | Unlimited |
-| Warn thresholds | 1 | Unlimited | Unlimited |
-| Core moderation, warnings/cases, free-supported protection | ✅ | ✅ | ✅ |
-| Core tickets/logging | ✅ | ✅ | ✅ |
-| `setup` / `view_setup`, `help`, mention commands, context menus | ✅ | ✅ | ✅ |
-| Multiple AutoMod modules & bulk module manager | — | ✅ | ✅ |
-| Plus AutoMod modules, per-channel overrides & module settings | — | ✅ | ✅ |
-| Advanced workflow conditions/actions | — | ✅ | ✅ |
-| Advanced role menu configuration & ticket transcripts | — | ✅ | ✅ |
-| Unlimited warn thresholds, bulk warning clear & advanced logging | — | ✅ | ✅ |
-| Tempban & role-action thresholds (`role_add`, `role_remove`) | — | — | ✅ |
-| `join_rate` protection/lockdown config & warn decay | — | — | ✅ |
-| Role menu selection limits & full workflow capabilities | — | — | ✅ |
-| Insights/analytics (`@Lucent insights`) | — | — | ✅ |
-| Highest configuration and workflow limits | — | — | ✅ |
+| AutoMod active modules | 1 | Unlimited | Unlimited |
+| AutoMod warn thresholds | 1 (`timeout`, `kick`, `ban`) | Unlimited (`timeout`, `kick`, `ban`) | Unlimited (+ `tempban`, `role_add`, `role_remove`) |
+| Core moderation, warnings/cases & Anti-Alt | ✅ | ✅ | ✅ |
+| Core tickets & core logs (`antialt`, `automod`, `guild`, `joins`, `member`, `mod`, `roles`) | ✅ | ✅ | ✅ |
+| `setup` / `view_setup`, `help`, mention commands & context menus | ✅ | ✅ | ✅ |
+| Plus AutoMod modules (`newline_spam`, `repeated_chars`, `scam_links`, `username_filter`, `default_avatar`) | — | ✅ | ✅ |
+| AutoMod module settings & per-channel overrides | — | ✅ | ✅ |
+| Workflow advanced conditions (`has_permission`, `time_window`, `previous_result`, `regex` match) | — | ✅ | ✅ |
+| Workflow advanced actions (`delete_message`, `notify_staff`, `wait`, `create_moderation_case`, `set_scheduled_task`, `timeout_member`, `open_ticket`) | — | ✅ | ✅ |
+| Role menu customization (title, description, item labels, emojis, descriptions) | — | ✅ | ✅ |
+| Advanced server logging (`all`, `integrations`, `invites`, `messages`, `voice`) | — | ✅ | ✅ |
+| Bulk warning clear (`@Lucent warnings @member clear:true`) & ticket HTML transcripts | — | ✅ | ✅ |
+| Workflow role actions (`add_role`, `remove_role`) & execution history (`@Lucent workflow history`) | — | — | ✅ |
+| Role menu selection limits & role gates (`max_selections`, `required_role_id`) | — | — | ✅ |
+| `join_rate` raid protection, `lockdown_minutes` & server-wide lockdown (`@Lucent lock server`) | — | — | ✅ |
+| AutoMod warn decay (`@Lucent automod decay <days>`) | — | — | ✅ |
+| Temporary bans (`@Lucent tempban`) & server insights (`@Lucent insights`) | — | — | ✅ |
 
 ### Tier-exclusive features
 
-- **Plus & Pro:**
-  - **AutoMod:** Enable multiple AutoMod modules simultaneously (Free is limited to 1 active module), use the bulk module manager (`@Lucent automod modules`), unlock Plus modules (`username_filter`, `default_avatar`, plus content-dependent `newline_spam`, `repeated_chars`, `scam_links`), configure per-channel overrides (`@Lucent automod override`), tweak module settings (`@Lucent automod settings`), and stack unlimited warn thresholds.
-  - **Workflows & Automation:** Advanced workflow conditions and actions.
-  - **Moderation, Tickets & Logging:** Advanced moderation tools (such as bulk warning clear), ticket transcripts, advanced role menu configuration, and advanced logging/protection settings.
-- **Pro only:**
-  - **Protection & AutoMod:** `join_rate` raid detection and auto-lockdown settings, warn decay (`@Lucent automod decay <days>`), and `tempban` / `role_add` / `role_remove` threshold actions.
-  - **Moderation & Role Menus:** `@Lucent tempban` and role menu selection limits.
-  - **Workflows & Analytics:** Full workflow capabilities, server insights/analytics (`@Lucent insights`), and reserved workflow execution history.
+- **Free (`$0`):**
+  - **Workflows:** Up to 5 active workflows (max 2 actions each) with core triggers, conditions, and messaging/logging actions (`send_message`, `send_embed`, `send_dm`, `log_channel`).
+  - **AutoMod & Protection:** Anti-Alt screening (`antialt`), 1 active core AutoMod module (`banned_words`, `all_caps`, `message_spam`, `invites`, `mass_mentions`, `emoji_spam`, `zalgo_text`), and 1 warn threshold (`timeout`, `kick`, `ban`).
+  - **Server Tools:** Up to 25 tags, 3 basic role menus (`single`/`multi`), core moderation, tickets, and core log events.
+- **Plus (`$7/month`):**
+  - **Workflows:** Up to 25 active workflows (max 5 actions each), regex matching on triggers/`contains_text`, advanced conditions (`has_permission`, `time_window`, `previous_result`), and advanced actions (`delete_message`, `notify_staff`, `wait`, `create_moderation_case`, `set_scheduled_task`, `timeout_member`, `open_ticket`).
+  - **AutoMod:** Unlimited active modules, Plus modules (`username_filter`, `default_avatar`, `newline_spam`, `repeated_chars`, `scam_links`), bulk module manager (`@Lucent automod modules`), per-channel overrides (`@Lucent automod override`), module settings (`@Lucent automod settings`), and unlimited warn thresholds.
+  - **Moderation, Role Menus, Tickets & Logging:** Up to 50 tags, 15 role menus with custom title/description/labels/emojis, bulk warning clear, ticket HTML transcripts, and advanced log modules (`all`, `integrations`, `invites`, `messages`, `voice`).
+- **Pro (`$15/month`):**
+  - **Workflows:** Unlimited active workflows (up to 20 actions each), role actions (`add_role`, `remove_role`), and workflow history (`@Lucent workflow history`).
+  - **Protection & AutoMod:** `join_rate` raid detection & `lockdown_minutes`, server-wide lockdown (`@Lucent lock server`), warn decay (`@Lucent automod decay <days>`), and `tempban` / `role_add` / `role_remove` threshold actions.
+  - **Moderation, Role Menus & Analytics:** Up to 250 tags, 100 role menus with `max_selections` & `required_role_id`, `@Lucent tempban`, and server insights/analytics (`@Lucent insights`).
 
 Workflow execution logs/history are not shipped yet; they are reserved for the Pro tier when implemented. Content-dependent scanners and workflow features are unavailable on every tier until Message Content Intent access exists; see below.
 
