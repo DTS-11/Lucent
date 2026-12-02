@@ -30,7 +30,10 @@ async def create_db_pool() -> asyncpg.Pool:
     return await asyncpg.create_pool(
         PG_URL,
         ssl=ssl.create_default_context(),
-        min_size=1,
+        # Allow idle connections to drain (min_size=0) so stale sockets aren't
+        # kept past max_inactive_connection_lifetime and trigger ConnectionDoesNotExistError.
+        init_size=1,
+        min_size=0,
         max_size=10,
         max_inactive_connection_lifetime=60,
         command_timeout=30,

@@ -12,6 +12,7 @@ import json
 import uuid
 from typing import Any
 
+import asyncpg
 import discord
 from discord.ext import tasks
 
@@ -74,7 +75,25 @@ class SchedulerService:
 
     @tasks.loop(seconds=15)
     async def _due_loop(self) -> None:
-        await self.process_due()
+        transient = (
+            asyncpg.ConnectionDoesNotExistError,
+            asyncpg.InterfaceError,
+            OSError,
+        )
+        for attempt in range(2):
+            try:
+                await self.process_due()
+                return
+            except transient as exc:
+                if attempt == 0:
+                    logger.warning(
+                        "Transient DB error in scheduler tick; retrying: %s", exc
+                    )
+                    continue
+                logger.exception("Scheduler tick failed after retry")
+            except Exception:
+                logger.exception("Scheduler tick failed")
+                return
 
     @_due_loop.before_loop
     async def _before_due_loop(self) -> None:

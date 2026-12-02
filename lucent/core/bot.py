@@ -19,6 +19,7 @@ from discord.ext.commands import CommandError, Context
 from core.database import create_db_pool, run_migrations
 from core.entitlements import EntitlementService, Tier
 from core.logging import get_logger
+from core.startup import print_startup_summary
 from utils.config import REPO_LINK
 from utils.embed import golden_embed, orange_embed, red_embed
 
@@ -103,6 +104,10 @@ class Lucent(commands.Bot):
         self.logging_webhooks: dict[int, discord.Webhook] = {}
 
         self.can_read_message_content = intents.message_content
+        self._extensions_loaded = 0
+        self._extensions_total = 0
+        self._extensions_failed = 0
+        self._startup_summary_shown = False
 
     async def sync_commands(self) -> bool:
         """Sync the tree, scoped to DEV_GUILD_ID when set to avoid dev global syncs."""
@@ -128,6 +133,35 @@ class Lucent(commands.Bot):
             logger.warning("Slash command sync failed: %s", exc)
             return False
         return True
+
+    async def on_ready(self) -> None:
+        """Print a compact startup summary the first time the gateway is ready."""
+
+        if self._startup_summary_shown:
+            logger.info("Reconnected to Discord as %s", self.user)
+            return
+
+        self._startup_summary_shown = True
+
+        shards = getattr(self, "shards", None) or {}
+        shards_total = len(shards) if shards else (self.shard_count or 1)
+        shards_ready = (
+            sum(not shard.is_closed() for shard in shards.values())
+            if shards
+            else shards_total
+        )
+
+        print_startup_summary(
+            user=self.user,
+            modules_loaded=self._extensions_loaded,
+            modules_total=self._extensions_total,
+            modules_failed=self._extensions_failed,
+            guild_count=len(self.guilds),
+            latency_seconds=self.latency,
+            database_ready=self.db is not None,
+            shards_ready=shards_ready,
+            shards_total=shards_total,
+        )
 
     async def on_tree_error(
         self,
@@ -198,6 +232,10 @@ class Lucent(commands.Bot):
                 fail += 1
 
         await self.sync_commands()
+
+        self._extensions_loaded = success
+        self._extensions_total = len(extensions)
+        self._extensions_failed = fail
 
         logger.info(
             "Extensions loaded: %s/%s (failed: %s)", success, len(extensions), fail
