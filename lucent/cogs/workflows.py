@@ -21,7 +21,7 @@ from core.bot import Lucent
 from core.cog import Cog
 from core.entitlements import Feature, Limit, Tier, limit_for_tier, minimum_tier, plan
 from utils.config import UPGRADE_URL
-from utils.embed import ctx_embed, green_embed, orange_embed, red_embed
+from utils.container import green_view, normal_view, orange_view, red_view
 from workflows import (
     CURRENT_SCHEMA_VERSION,
     WorkflowRepository,
@@ -164,7 +164,7 @@ class Workflows(Cog, emoji=1504381117174644867):
         """Manage automation workflows."""
         if ctx.invoked_subcommand is None:
             await ctx.send(
-                embed=green_embed(
+                view=green_view(
                     description=(
                         "Use `@Lucent workflow <command>`. Options: `list`, `view`, "
                         "`toggle`, `delete`, `create`, `import`, `export`, "
@@ -181,29 +181,37 @@ class Workflows(Cog, emoji=1504381117174644867):
             return await self._no_db(ctx)
         tier = await self._tier(ctx.guild.id)
         rows = await self.repo.list_all(ctx.guild.id)
-        em = await self._base_embed(ctx, title="Workflows")
         active_cap = limit_for_tier(Limit.WORKFLOWS_ACTIVE, tier)
         active_cap_text = "unlimited" if active_cap is None else str(active_cap)
-        em.description = (
+        description = (
             f"**Plan:** {plan(tier).name} — "
             f"{sum(1 for row in rows if row['enabled'])}/{active_cap_text} active, "
             f"up to {limit_for_tier(Limit.WORKFLOWS_ACTIONS, tier)} actions each\n\n"
         )
         if not rows:
-            em.description += (
+            description += (
                 "No workflows yet. Use `@Lucent workflow templates` to add one."
             )
+        fields: list[tuple[str, str]] = []
         for row in rows:
             status = "🟢" if row["enabled"] else "🔴"
-            em.add_field(
-                name=f"{status} `#{row['id']}` {row['name']}",
-                value=(
-                    f"Trigger: `{_TRIGGER_LABELS.get(row['trigger_type'], row['trigger_type'])}`"
-                    f" • Actions: `{len(row['actions'])}` • Revision: `{row['revision']}`"
-                ),
-                inline=False,
+            fields.append(
+                (
+                    f"{status} `#{row['id']}` {row['name']}",
+                    (
+                        f"Trigger: `{_TRIGGER_LABELS.get(row['trigger_type'], row['trigger_type'])}`"
+                        f" • Actions: `{len(row['actions'])}` • Revision: `{row['revision']}`"
+                    ),
+                )
             )
-        await ctx.send(embed=em)
+        await ctx.send(
+            view=normal_view(
+                title="Workflows",
+                description=description,
+                fields=fields or None,
+                timestamp=True,
+            )
+        )
 
     @workflow.command(name="view")
     async def workflow_view(self, ctx: Context, workflow_id: int) -> None:
@@ -215,25 +223,19 @@ class Workflows(Cog, emoji=1504381117174644867):
         if row is None:
             return await self._not_found(ctx, workflow_id)
         document = json.dumps(export_workflow(row), indent=2, ensure_ascii=False)
-        em = await self._base_embed(ctx, title=f"Workflow #{workflow_id}")
-        em.add_field(name="Name", value=row["name"], inline=False)
-        em.add_field(name="Description", value=row["description"] or "—", inline=False)
-        em.add_field(
-            name="Status",
-            value="🟢 Enabled" if row["enabled"] else "🔴 Disabled",
-            inline=True,
+        await ctx.send(
+            view=normal_view(
+                title=f"Workflow #{workflow_id}",
+                fields=[
+                    ("Name", row["name"]),
+                    ("Description", row["description"] or "—"),
+                    ("Status", "🟢 Enabled" if row["enabled"] else "🔴 Disabled"),
+                    ("Revision", f"v{row['schema_version']} / r{row['revision']}"),
+                    ("Definition", f"```json\n{document[:3800]}\n```"),
+                ],
+                timestamp=True,
+            )
         )
-        em.add_field(
-            name="Revision",
-            value=f"v{row['schema_version']} / r{row['revision']}",
-            inline=True,
-        )
-        em.add_field(
-            name="Definition",
-            value=f"```json\n{document[:3800]}\n```",
-            inline=False,
-        )
-        await ctx.send(embed=em)
 
     @workflow.command(name="status")
     async def workflow_status(self, ctx: Context) -> None:
@@ -245,33 +247,32 @@ class Workflows(Cog, emoji=1504381117174644867):
         active = sum(1 for row in rows if row["enabled"])
         active_cap = limit_for_tier(Limit.WORKFLOWS_ACTIVE, tier)
         action_cap = limit_for_tier(Limit.WORKFLOWS_ACTIONS, tier)
-        em = green_embed(title="Workflow Support", timestamp=True)
-        em.add_field(name="Plan", value=plan(tier).name, inline=True)
-        em.add_field(
-            name="Active workflows",
-            value=f"{active} / {'unlimited' if active_cap is None else active_cap}",
-            inline=True,
-        )
-        em.add_field(
-            name="Actions per workflow",
-            value=f"up to {action_cap}",
-            inline=True,
-        )
-        em.add_field(
-            name="Message content",
-            value="supported",
-            inline=True,
-        )
+        fields: list[tuple[str, str]] = [
+            ("Plan", plan(tier).name),
+            (
+                "Active workflows",
+                f"{active} / {'unlimited' if active_cap is None else active_cap}",
+            ),
+            ("Actions per workflow", f"up to {action_cap}"),
+            ("Message content", "supported"),
+        ]
         if tier.next is not None:
-            em.add_field(
-                name="Upgrade",
-                value=(
-                    f"[{plan(tier.next).name} — ${plan(tier.next).price_usd}/month]"
-                    f"({UPGRADE_URL}) unlocks higher workflow limits."
-                ),
-                inline=False,
+            fields.append(
+                (
+                    "Upgrade",
+                    (
+                        f"[{plan(tier.next).name} — ${plan(tier.next).price_usd}/month]"
+                        f"({UPGRADE_URL}) unlocks higher workflow limits."
+                    ),
+                )
             )
-        await ctx.send(embed=em)
+        await ctx.send(
+            view=green_view(
+                title="Workflow Support",
+                fields=fields,
+                timestamp=True,
+            )
+        )
 
     @workflow.command(name="history")
     @commands.guild_only()
@@ -286,8 +287,8 @@ class Workflows(Cog, emoji=1504381117174644867):
         )
         if tier < minimum_tier(Feature.WORKFLOWS_HISTORY):
             await ctx.send(
-                embed=orange_embed(
-                    description=f"Workflow history requires Pro. [Upgrade]({UPGRADE_URL})"
+                view=orange_view(
+                    description=f"{self.bot.no} Workflow history requires Pro. [Upgrade]({UPGRADE_URL})"
                 )
             )
             return
@@ -301,10 +302,11 @@ class Workflows(Cog, emoji=1504381117174644867):
         )
         if not rows:
             await ctx.send(
-                embed=orange_embed(description="No workflow executions recorded yet.")
+                view=orange_view(
+                    description=f"{self.bot.no} No workflow executions recorded yet."
+                )
             )
             return
-        em = await ctx_embed(ctx, title="Recent Workflow Runs")
         lines = []
         for row in rows:
             name = row["name"] or f"#{row['workflow_id']}"
@@ -312,8 +314,12 @@ class Workflows(Cog, emoji=1504381117174644867):
                 f"`{row['status']}` **{name}** · `{row['trigger_type']}` · "
                 f"<t:{int(row['started_at'].timestamp())}:R>"
             )
-        em.description = "\n".join(lines)[:4000]
-        await ctx.send(embed=em)
+        await ctx.send(
+            view=normal_view(
+                title="Recent Workflow Runs",
+                description="\n".join(lines)[:3800],
+            )
+        )
 
     @workflow.command(name="toggle")
     async def workflow_toggle(self, ctx: Context, workflow_id: int) -> None:
@@ -341,7 +347,7 @@ class Workflows(Cog, emoji=1504381117174644867):
             return await self._not_found(ctx, workflow_id)
         await self._invalidated(ctx.guild.id)
         await ctx.send(
-            embed=green_embed(
+            view=green_view(
                 description=(
                     f"{self.bot.yes} `{row['name']}` is now "
                     f"**{'enabled' if new_state else 'disabled'}**."
@@ -361,7 +367,7 @@ class Workflows(Cog, emoji=1504381117174644867):
         await self.repo.cancel_pending_schedule(ctx.guild.id, workflow_id)
         await self._invalidated(ctx.guild.id)
         await ctx.send(
-            embed=green_embed(
+            view=green_view(
                 description=f"{self.bot.yes} Workflow `#{workflow_id}` was deleted."
             )
         )
@@ -407,8 +413,8 @@ class Workflows(Cog, emoji=1504381117174644867):
             filename=f"workflow-{workflow_id}.json",
         )
         await ctx.send(
-            embed=green_embed(
-                title=f"Exported: {row['name']}",
+            view=green_view(
+                title=f"{self.bot.yes} Exported: {row['name']}",
                 description="Attach this file to `@Lucent workflow import` on another server.",
             ),
             file=file,
@@ -428,23 +434,29 @@ class Workflows(Cog, emoji=1504381117174644867):
         if not self.repo.available or ctx.guild is None:
             return await self._no_db(ctx)
         if template is None:
-            em = await self._base_embed(ctx, title="Starter Workflow Templates")
-            em.description = (
-                "Pick one with `@Lucent workflow templates <name>`. "
-                "Custom triggers such as `reaction_add`, `message_delete` and "
-                "`ticket_created` can be installed with `@Lucent workflow create`."
-            )
-            for key, (name, description, _builder) in STARTER_TEMPLATES.items():
-                em.add_field(name=f"`{key}` — {name}", value=description, inline=False)
-            em.add_field(
-                name="Not included",
-                value=(
+            fields: list[tuple[str, str]] = [
+                (f"`{key}` — {name}", description)
+                for key, (name, description, _builder) in STARTER_TEMPLATES.items()
+            ]
+            fields.append(
+                (
+                    "Not included",
                     "Starter templates not included in this build: "
-                    + ", ".join(UNAVAILABLE_TEMPLATES)
-                ),
-                inline=False,
+                    + ", ".join(UNAVAILABLE_TEMPLATES),
+                )
             )
-            await ctx.send(embed=em)
+            await ctx.send(
+                view=normal_view(
+                    title="Starter Workflow Templates",
+                    description=(
+                        "Pick one with `@Lucent workflow templates <name>`. "
+                        "Custom triggers such as `reaction_add`, `message_delete` and "
+                        "`ticket_created` can be installed with `@Lucent workflow create`."
+                    ),
+                    fields=fields,
+                    timestamp=True,
+                )
+            )
             return
         if template in UNAVAILABLE_TEMPLATES:
             return await self._error(
@@ -518,18 +530,19 @@ class Workflows(Cog, emoji=1504381117174644867):
                 WorkflowValidationError("Could not create the workflow."),
             )
         await self._invalidated(ctx.guild.id)
-        em = green_embed(
-            title=f"Installed: {created['name']}",
-            description=(
-                "Trigger → Conditions → Actions\n"
-                f"**Trigger:** `{created['trigger_type']}`\n"
-                f"**Conditions:** `{len(created['conditions'])}`\n"
-                f"**Actions:** `{len(created['actions'])}`\n\n"
-                f"Plan: **{plan(tier).name}**\n"
-                "Use `@Lucent workflow list` to manage it."
-            ),
+        await ctx.send(
+            view=green_view(
+                title=f"{self.bot.yes} Installed: {created['name']}",
+                description=(
+                    "Trigger → Conditions → Actions\n"
+                    f"**Trigger:** `{created['trigger_type']}`\n"
+                    f"**Conditions:** `{len(created['conditions'])}`\n"
+                    f"**Actions:** `{len(created['actions'])}`\n\n"
+                    f"Plan: **{plan(tier).name}**\n"
+                    "Use `@Lucent workflow list` to manage it."
+                ),
+            )
         )
-        await ctx.send(embed=em)
 
     async def _invalidated(self, guild_id: int) -> None:
         runner = self.bot.get_cog("WorkflowRunner")
@@ -543,19 +556,20 @@ class Workflows(Cog, emoji=1504381117174644867):
                 if inspect.isawaitable(res):
                     await res
 
-    async def _base_embed(self, ctx: Context, *, title: str) -> discord.Embed:
-        return await ctx_embed(ctx, title=title, timestamp=True)
-
     async def _no_db(self, ctx: Context) -> None:
-        await ctx.send(embed=red_embed(description="Database is not available."))
+        await ctx.send(
+            view=red_view(description=f"{self.bot.no} Database is not available.")
+        )
 
     async def _not_found(self, ctx: Context, workflow_id: int) -> None:
         await ctx.send(
-            embed=red_embed(description=f"Workflow `#{workflow_id}` was not found.")
+            view=red_view(
+                description=f"{self.bot.no} Workflow `#{workflow_id}` was not found."
+            )
         )
 
     async def _error(self, ctx: Context, exc: Exception) -> None:
-        await ctx.send(embed=red_embed(description=str(exc)))
+        await ctx.send(view=red_view(description=f"{self.bot.no} {exc}"))
 
 
 async def setup(bot: Lucent) -> None:

@@ -59,17 +59,19 @@ class _Interaction:
 class _Bot:
     db = None
     can_read_message_content = True
+    yes = "yes"
+    no = "no"
 
     def get_cog(self, name: str) -> None:
         return None
 
 
 def _stub_overview(cog: Setup, log: list[str]) -> None:
-    async def overview(guild_id: int) -> discord.Embed:
+    async def overview(guild_id: int) -> discord.ui.Container:
         log.append("overview")
-        return discord.Embed(title="Configuration")
+        return discord.ui.Container(discord.ui.TextDisplay("## Configuration"))
 
-    cog.overview_embed = overview  # type: ignore[method-assign]
+    cog.overview_container = overview  # type: ignore[method-assign]
 
 
 def test_view_setup_defers_before_database_work() -> None:
@@ -88,9 +90,12 @@ def test_view_setup_refresh_defers_before_database_work() -> None:
     log: list[str] = []
     cog = Setup(_Bot())  # type: ignore[arg-type]
     _stub_overview(cog, log)
-    view = ViewSetupView(cog, 2, 1)
 
-    asyncio.run(ViewSetupView.refresh(view, _Interaction(log), None))  # type: ignore[arg-type]
+    async def _run() -> None:
+        view = ViewSetupView(cog, 2, 1)
+        await ViewSetupView.refresh(view, _Interaction(log))
+
+    asyncio.run(_run())
 
     assert log == ["defer", "overview", "edit"]
 
@@ -142,27 +147,24 @@ def test_workflow_modals_refresh_the_builder_message(
             name="Draft",
         ),
         cog=SimpleNamespace(
-            workflow_embed=lambda workflow: discord.Embed(title="Workflow builder")
+            workflow_container=lambda workflow: discord.ui.Container(
+                discord.ui.TextDisplay("## Workflow builder")
+            )
         ),
     )
-    view = WorkflowTypeView(parent)  # type: ignore[arg-type]
-    log: list[str] = []
-    interaction = _ModalInteraction(log)
 
     async def scenario() -> None:
-        await WorkflowTypeView.name(view, interaction, None)  # type: ignore[arg-type]
-        await WorkflowTypeView.condition(
-            view,
-            interaction,  # type: ignore[arg-type]
-            SimpleNamespace(values=["account_age_lt"]),  # type: ignore[arg-type]
-        )
-        await WorkflowTypeView.action(
-            view,
-            interaction,  # type: ignore[arg-type]
-            SimpleNamespace(values=["warn"]),  # type: ignore[arg-type]
-        )
+        view = WorkflowTypeView(parent)  # type: ignore[arg-type]
+        log: list[str] = []
+        interaction = _ModalInteraction(log)
+        await view.name(interaction)  # type: ignore[arg-type]
+        view.condition_select._values = ["account_age_lt"]  # type: ignore[attr-defined]
+        await view.condition(interaction)  # type: ignore[arg-type]
+        view.action_select._values = ["warn"]  # type: ignore[attr-defined]
+        await view.action(interaction)  # type: ignore[arg-type]
+        return log  # type: ignore[return-value]
 
-    asyncio.run(scenario())
+    log: list[str] = asyncio.run(scenario())  # type: ignore[assignment]
 
     assert log == ["modal", "edit"] * 3
     assert parent.workflow.name == "updated"

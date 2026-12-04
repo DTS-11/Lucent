@@ -16,7 +16,7 @@ from core.bot import Lucent
 from core.cog import Cog
 from services import get_tickets
 from services.tickets import TicketError
-from utils.embed import green_embed, red_embed
+from utils.container import green_view, make_container, normal_view, red_view
 from utils.ui import TicketView
 
 
@@ -28,7 +28,7 @@ class Tickets(Cog, emoji=1268867314292625469):
         self.tickets = get_tickets(bot)
 
     async def _fail(self, ctx: Context, message: str) -> None:
-        await ctx.send(embed=red_embed(f"{self.bot.no} {message}"))
+        await ctx.send(view=red_view(description=f"{self.bot.no} {message}"))
 
     async def _managed_thread(self, ctx: Context) -> discord.Thread | None:
         """Ensure the current thread is a registered, open ticket."""
@@ -65,19 +65,19 @@ class Tickets(Cog, emoji=1268867314292625469):
         if not ctx.guild or not self.bot.db:
             return await self._fail(ctx, "Database unavailable.")
 
-        em = discord.Embed(
+        panel_container = make_container(
             title="Support Tickets",
             description=(
                 "Need help? Click the button below to open a private support ticket.\n\n"
                 "A member of our team will assist you as soon as possible."
             ),
             color=self.color,
+            thumbnail_url="https://i.imgur.com/mOTlTBy.png",
+            footer="One ticket per user at a time.",
         )
-        em.set_thumbnail(url="https://i.imgur.com/mOTlTBy.png")
-        em.set_footer(text="One ticket per user at a time.")
 
-        view = TicketView(self.bot)
-        msg = await channel.send(embed=em, view=view)
+        view = TicketView(self.bot, container=panel_container)
+        msg = await channel.send(view=view)
         panel = await self.tickets.create_panel(
             ctx.guild.id,
             channel.id,
@@ -93,8 +93,8 @@ class Tickets(Cog, emoji=1268867314292625469):
             await ctx.message.add_reaction(self.bot.yes)
         else:
             await ctx.send(
-                embed=green_embed(
-                    f"{self.bot.yes} Ticket panel **{panel['name']}** created in {channel.mention}."
+                view=green_view(
+                    description=f"{self.bot.yes} Ticket panel **{panel['name']}** created in {channel.mention}."
                 )
             )
 
@@ -112,7 +112,7 @@ class Tickets(Cog, emoji=1268867314292625469):
         if not panels:
             return await self._fail(ctx, "No ticket panels set up yet.")
 
-        em = discord.Embed(title="Ticket Panels", color=self.color)
+        fields: list[tuple[str, str]] = []
         for panel in panels:
             channel = ctx.guild.get_channel(panel["channel_id"])
             role = (
@@ -125,17 +125,24 @@ class Tickets(Cog, emoji=1268867314292625469):
                 if panel["enabled"]
                 else f"{self.bot.no} Disabled"
             )
-            em.add_field(
-                name=f"#{panel['id']} — {panel['name']}",
-                value=(
-                    f"Channel: {channel.mention if channel else 'Unknown'}\n"
-                    f"Support Role: {role.mention if role else 'None'}\n"
-                    f"Status: {status}"
-                ),
-                inline=False,
+            fields.append(
+                (
+                    f"#{panel['id']} — {panel['name']}",
+                    (
+                        f"Channel: {channel.mention if channel else 'Unknown'}\n"
+                        f"Support Role: {role.mention if role else 'None'}\n"
+                        f"Status: {status}"
+                    ),
+                )
             )
 
-        await ctx.send(embed=em)
+        await ctx.send(
+            view=normal_view(
+                title="Ticket Panels",
+                color=self.color,
+                fields=fields,
+            )
+        )
 
     @commands.command()
     @commands.guild_only()
@@ -162,7 +169,9 @@ class Tickets(Cog, emoji=1268867314292625469):
 
         await self.tickets.delete_panel(ctx.guild.id, panel_id)
         await ctx.send(
-            embed=green_embed(f"{self.bot.yes} Deleted panel **{panel['name']}**.")
+            view=green_view(
+                description=f"{self.bot.yes} Deleted panel **{panel['name']}**."
+            )
         )
 
     @commands.command()
@@ -178,7 +187,9 @@ class Tickets(Cog, emoji=1268867314292625469):
             return
         await thread.add_user(user)
         await ctx.send(
-            embed=green_embed(f"{self.bot.yes} Added {user.mention} to the ticket.")
+            view=green_view(
+                description=f"{self.bot.yes} Added {user.mention} to the ticket."
+            )
         )
 
     @commands.command()
@@ -194,7 +205,9 @@ class Tickets(Cog, emoji=1268867314292625469):
             return
         await thread.remove_user(user)
         await ctx.send(
-            embed=green_embed(f"{self.bot.yes} Removed {user.mention} from the ticket.")
+            view=green_view(
+                description=f"{self.bot.yes} Removed {user.mention} from the ticket."
+            )
         )
 
     @commands.command()
@@ -210,7 +223,9 @@ class Tickets(Cog, emoji=1268867314292625469):
             return
         await thread.edit(archived=True, locked=True)
         await self.tickets.close_ticket(ctx.guild.id, thread.id, ctx.author.id)
-        await ctx.send(embed=green_embed(f"{self.bot.yes} Closed the ticket."))
+        await ctx.send(
+            view=green_view(description=f"{self.bot.yes} Closed the ticket.")
+        )
 
     @commands.command()
     @commands.guild_only()
@@ -226,7 +241,9 @@ class Tickets(Cog, emoji=1268867314292625469):
         await thread.edit(name=name)
         await self.tickets.set_subject(ctx.guild.id, thread.id, name)
         await ctx.send(
-            embed=green_embed(f"{self.bot.yes} Renamed the ticket thread to `{name}`")
+            view=green_view(
+                description=f"{self.bot.yes} Renamed the ticket thread to `{name}`"
+            )
         )
 
 

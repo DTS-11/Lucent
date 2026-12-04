@@ -61,11 +61,30 @@ class _Interaction:
         self.response.payload = kwargs
 
 
+def _view_text(view_or_container: object) -> str:
+    if isinstance(view_or_container, (discord.ui.LayoutView, discord.ui.Container)):
+        return "\n".join(
+            item.content
+            for item in view_or_container.walk_children()
+            if isinstance(item, discord.ui.TextDisplay)
+        )
+    return ""
+
+
 def test_setup_exposes_every_major_configuration_section() -> None:
     cog = Setup(_Bot())  # type: ignore[arg-type]
-    hub = SetupHubView(cog, 22, 11, Tier.FREE)
+
+    async def _run():
+        hub = SetupHubView(cog, 22, 11, Tier.FREE)
+        safety = SetupSafetyView(hub)
+        wf = WorkflowTypeView(hub)
+        return hub, safety, wf
+
+    hub, safety, wf = asyncio.run(_run())
     labels = {
-        item.label for item in hub.children if isinstance(item, discord.ui.Button)
+        item.label
+        for item in hub.walk_children()
+        if isinstance(item, discord.ui.Button)
     }
     assert {
         "Safety",
@@ -77,7 +96,7 @@ def test_setup_exposes_every_major_configuration_section() -> None:
     } <= labels
     buttons = {
         item.label: item
-        for item in hub.children
+        for item in hub.walk_children()
         if isinstance(item, discord.ui.Button) and item.label is not None
     }
     assert buttons["Safety"].style is discord.ButtonStyle.primary
@@ -102,12 +121,8 @@ def test_setup_exposes_every_major_configuration_section() -> None:
         "moderation",
         "server",
     }
-    assert any(
-        isinstance(item, discord.ui.Select) for item in SetupSafetyView(hub).children
-    )
-    assert any(
-        isinstance(item, discord.ui.Select) for item in WorkflowTypeView(hub).children
-    )
+    assert any(isinstance(item, discord.ui.Select) for item in safety.walk_children())
+    assert any(isinstance(item, discord.ui.Select) for item in wf.walk_children())
 
 
 def test_setup_denies_users_without_manage_server() -> None:
@@ -117,7 +132,7 @@ def test_setup_denies_users_without_manage_server() -> None:
     interaction = _Interaction(manage_guild=False)
     asyncio.run(cast(Any, cog.setup_command.callback)(cog, interaction))
     assert interaction.response.payload is not None
-    assert "Manage Server" in interaction.response.payload["embed"].description
+    assert "Manage Server" in _view_text(interaction.response.payload["view"])
     assert interaction.response.payload.get("ephemeral", False) is False
 
 
@@ -138,24 +153,31 @@ def test_log_module_select_persists_selected_events(monkeypatch) -> None:
     logs_stub = _Logs()
     cog.logs = cast(Any, logs_stub)
 
-    async def channels_embed(guild_id: int) -> discord.Embed:
+    async def channels_container(guild_id: int) -> discord.ui.Container:
         config = await cog.logs.get(guild_id)
-        return discord.Embed(description=", ".join(config["log_modules"]))
+        return discord.ui.Container(
+            discord.ui.TextDisplay(", ".join(config["log_modules"]))
+        )
 
-    cog.channels_embed = channels_embed  # type: ignore[method-assign]
-    parent = SetupHubView(cog, 22, 11, Tier.FREE)
-    view = SetupChannelsView(parent, ["all"])
-    selector = next(
-        item for item in view.children if isinstance(item, _LogModuleSelect)
-    )
-    monkeypatch.setattr(
-        _LogModuleSelect, "values", property(lambda self: ["mod", "joins"])
-    )
-    interaction = _Interaction()
-    asyncio.run(selector.callback(cast(Any, interaction)))
+    cog.channels_container = channels_container  # type: ignore[method-assign]
+
+    async def _run():
+        parent = SetupHubView(cog, 22, 11, Tier.FREE)
+        view = SetupChannelsView(parent, ["all"])
+        selector = next(
+            item for item in view.walk_children() if isinstance(item, _LogModuleSelect)
+        )
+        monkeypatch.setattr(
+            _LogModuleSelect, "values", property(lambda self: ["mod", "joins"])
+        )
+        interaction = _Interaction()
+        await selector.callback(cast(Any, interaction))
+        return interaction
+
+    interaction = asyncio.run(_run())
     assert logs_stub.config["log_modules"] == ["mod", "joins"]
     assert interaction.response.payload is not None
-    assert interaction.response.payload["embed"].description == "mod, joins"
+    assert "mod, joins" in _view_text(interaction.response.payload["view"])
 
 
 def test_overview_displays_live_values_from_services() -> None:
@@ -213,8 +235,8 @@ def test_overview_displays_live_values_from_services() -> None:
     cog.tier = tier  # type: ignore[method-assign]
     cog.usage_counts = usage  # type: ignore[method-assign]
 
-    embed = asyncio.run(cog.overview_embed(22))
-    text = "\n".join(field.value or "" for field in embed.fields)
+    container = asyncio.run(cog.overview_container(22))
+    text = _view_text(container)
     assert "AutoMod: `on`" in text
     assert "Join-rate: `on`" in text
     assert "1 active / 2 total" in text

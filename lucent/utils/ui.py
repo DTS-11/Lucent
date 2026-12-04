@@ -15,6 +15,15 @@ from discord.ext.commands import Context
 from core.bot import Lucent
 from core.entitlements import Feature
 from utils.config import UPGRADE_URL
+from utils.container import (
+    BRAND_COLOR,
+    container_view,
+    golden_view,
+    green_view,
+    make_container,
+    red_view,
+    resolve_template_container,
+)
 
 
 def _rowcount(status: str) -> int:
@@ -25,30 +34,53 @@ def _rowcount(status: str) -> int:
         return 0
 
 
-# credits to Nirlep's EpicBot paginator system!
-# https://github.com/Nirlep5252/EpicBot/blob/main/utils/ui.py#L70
-class Paginator(ui.View):
+class Paginator(ui.LayoutView):
     def __init__(
         self,
         ctx: Context,
-        embeds: List[discord.Embed],
+        containers: List[ui.Container],
         file_paths: Optional[List[str]] = None,
     ):
         super().__init__(timeout=180)
         self.ctx = ctx
-        self.embeds = embeds
+        self.containers = containers
         self.file_paths = file_paths
         self.current = 0
-        self._original_footers = [(e.footer.text, e.footer.icon_url) for e in embeds]
-        self._update_button_states()
+
+        self.first = ui.Button(emoji="⏮", style=ButtonStyle.gray)
+        self.first.callback = self._first
+        self.back = ui.Button(emoji="◀", style=ButtonStyle.blurple)
+        self.back.callback = self._back
+        self.delete = ui.Button(label="Quit", style=ButtonStyle.red)
+        self.delete.callback = self._delete
+        self.next = ui.Button(emoji="▶", style=ButtonStyle.blurple)
+        self.next.callback = self._next
+        self.last = ui.Button(emoji="⏭", style=ButtonStyle.gray)
+        self.last.callback = self._last
+
+        self._render_layout()
 
     def _update_button_states(self):
         is_first = self.current == 0
-        is_last = self.current == len(self.embeds) - 1
+        is_last = self.current == len(self.containers) - 1
         self.first.disabled = is_first
         self.back.disabled = is_first
         self.next.disabled = is_last
         self.last.disabled = is_last
+
+    def _render_layout(self):
+        self._update_button_states()
+        self.clear_items()
+        self.add_item(self.containers[self.current])
+        if len(self.containers) > 1:
+            self.add_item(
+                ui.TextDisplay(f"-# Page {self.current + 1} of {len(self.containers)}")
+            )
+            self.add_item(
+                ui.ActionRow(self.first, self.back, self.delete, self.next, self.last)
+            )
+        else:
+            self.add_item(ui.ActionRow(self.delete))
 
     def get_current_file(self):
         if self.file_paths and self.current < len(self.file_paths):
@@ -59,108 +91,121 @@ class Paginator(ui.View):
 
     async def update_message(self, interaction: Interaction):
         file = self.get_current_file()
-        embed = self.embeds[self.current]
-        if file:
-            embed.set_image(url=f"attachment://image_{self.current + 1}.png")
-
-        orig_text, orig_icon = self._original_footers[self.current]
-        page_info = f"Page {self.current + 1} of {len(self.embeds)}"
-        footer_text = f"{orig_text}  •  {page_info}" if orig_text else page_info
-        embed.set_footer(text=footer_text, icon_url=orig_icon)
-
-        self._update_button_states()
+        self._render_layout()
         await interaction.response.edit_message(
-            embed=embed, attachments=[file] if file else [], view=self
+            attachments=[file] if file else [], view=self
         )
 
-    @ui.button(emoji="⏮", style=ButtonStyle.gray)
-    async def first(self, interaction: Interaction, button: ui.Button):
+    async def _first(self, interaction: Interaction):
         self.current = 0
         await self.update_message(interaction)
 
-    @ui.button(emoji="◀", style=ButtonStyle.blurple)
-    async def back(self, interaction: Interaction, button: ui.Button):
+    async def _back(self, interaction: Interaction):
         self.current -= 1
         await self.update_message(interaction)
 
-    @ui.button(label="Quit", style=ButtonStyle.red)
-    async def delete(self, interaction: Interaction, button: ui.Button):
+    async def _delete(self, interaction: Interaction):
         if interaction.message is not None:
             await interaction.message.delete()
 
-    @ui.button(emoji="▶", style=ButtonStyle.blurple)
-    async def next(self, interaction: Interaction, button: ui.Button):
+    async def _next(self, interaction: Interaction):
         self.current += 1
         await self.update_message(interaction)
 
-    @ui.button(emoji="⏭", style=ButtonStyle.gray)
-    async def last(self, interaction: Interaction, button: ui.Button):
-        self.current = len(self.embeds) - 1
+    async def _last(self, interaction: Interaction):
+        self.current = len(self.containers) - 1
         await self.update_message(interaction)
 
     async def interaction_check(self, interaction: Interaction) -> bool:
         if interaction.user == self.ctx.author:
             return True
         await interaction.response.send_message(
-            content="Not your command ._.", ephemeral=True
+            view=red_view(description=f"{self.ctx.bot.no} Not your command ._."),
+            ephemeral=True,
         )
         return False
 
 
-class ConfirmationView(ui.View):
+class ConfirmationView(ui.LayoutView):
     def __init__(
         self,
         ctx: Context,
         timeout: Optional[int] = 300,
         user: Optional[Union[discord.Member, discord.User]] = None,
+        container: Optional[ui.Container] = None,
     ):
         super().__init__(timeout=timeout)
         self.value = None
         self.ctx = ctx
         self.user = user or self.ctx.author
 
-    @ui.button(label="Confirm", emoji="✅", style=ButtonStyle.green)
-    async def confirm(self, interaction: Interaction, button: ui.Button):
+        self.confirm = ui.Button(label="Confirm", emoji="✅", style=ButtonStyle.green)
+        self.confirm.callback = self._confirm
+        self.abort = ui.Button(label="Cancel", emoji="✖", style=ButtonStyle.red)
+        self.abort.callback = self._abort
+
+        if container is not None:
+            self.add_item(container)
+        self.add_item(ui.ActionRow(self.confirm, self.abort))
+
+    async def _confirm(self, interaction: Interaction):
         self.value = True
+        await interaction.response.defer()
         self.stop()
 
-    @ui.button(label="Cancel", emoji="✖", style=ButtonStyle.red)
-    async def abort(self, interaction: Interaction, button: ui.Button):
+    async def _abort(self, interaction: Interaction):
         self.value = False
+        await interaction.response.defer()
         self.stop()
 
     async def interaction_check(self, interaction: Interaction) -> bool:
         if interaction.user != self.user:
             await interaction.response.send_message(
-                "This confirmation dialog is not for you ._.", ephemeral=True
+                view=red_view(
+                    description=f"{self.ctx.bot.no} This confirmation dialog is not for you ._."
+                ),
+                ephemeral=True,
             )
             return False
         return True
 
 
-class TicketView(ui.View):
+class TicketView(ui.LayoutView):
     def __init__(
         self,
         bot: Lucent,
         button_label: str = "Open Ticket",
         button_emoji: str = "\N{ADMISSION TICKETS}",
+        container: Optional[ui.Container] = None,
     ):
         self.bot = bot
         self.thread_id = None
         super().__init__(timeout=None)
-        self.create_ticket.label = button_label
-        self.create_ticket.emoji = button_emoji  # type: ignore
+        self.create_ticket = ui.Button(
+            label=button_label,
+            emoji=button_emoji,
+            style=ButtonStyle.blurple,
+            custom_id="create_ticket_btn",
+        )
+        self.create_ticket.callback = self._create_ticket
+        if container is not None:
+            self.add_item(container)
+        self.add_item(ui.ActionRow(self.create_ticket))
 
-    @ui.button(
-        label="Open Ticket",
-        emoji="\N{ADMISSION TICKETS}",
-        style=ButtonStyle.blurple,
-        custom_id="create_ticket_btn",
-    )
-    @commands.bot_has_permissions(create_private_threads=True)
-    async def create_ticket(self, interaction: Interaction, button: ui.Button):
+    async def _create_ticket(self, interaction: Interaction):
         if not interaction.guild:
             return
+
+        if (
+            interaction.guild.me
+            and not interaction.guild.me.guild_permissions.create_private_threads
+        ):
+            return await interaction.response.send_message(
+                view=red_view(
+                    description=f"{self.bot.no} I'm missing the **Create Private Threads** permission."
+                ),
+                ephemeral=True,
+            )
 
         panel = None
         if self.bot.db and interaction.message:
@@ -171,7 +216,10 @@ class TicketView(ui.View):
             )
             if panel and not panel["enabled"]:
                 return await interaction.response.send_message(
-                    "This ticket panel is currently disabled.", ephemeral=True
+                    view=red_view(
+                        description=f"{self.bot.no} This ticket panel is currently disabled."
+                    ),
+                    ephemeral=True,
                 )
 
         # The partial unique index on tickets guarantees one open ticket per
@@ -190,7 +238,10 @@ class TicketView(ui.View):
                 existing_thread.mention if existing_thread else "an existing thread"
             )
             return await interaction.response.send_message(
-                f"You already have an open ticket: {mention}", ephemeral=True
+                view=red_view(
+                    description=f"{self.bot.no} You already have an open ticket: {mention}"
+                ),
+                ephemeral=True,
             )
 
         if isinstance(interaction.channel, discord.TextChannel):
@@ -219,7 +270,10 @@ class TicketView(ui.View):
                     except discord.HTTPException:
                         pass
                     return await interaction.response.send_message(
-                        "You already have an open ticket.", ephemeral=True
+                        view=red_view(
+                            description=f"{self.bot.no} You already have an open ticket."
+                        ),
+                        ephemeral=True,
                     )
 
             support_role = None
@@ -234,7 +288,7 @@ class TicketView(ui.View):
                 "guild": interaction.guild.name,
                 "guild.id": str(interaction.guild.id),
             }
-            fallback_em = discord.Embed(
+            fallback_container = make_container(
                 title="Ticket Opened",
                 description=(
                     f"Welcome, {interaction.user.mention}!\n\n"
@@ -242,44 +296,70 @@ class TicketView(ui.View):
                     "Use the **Close Ticket** button below when your issue has been resolved."
                 ),
                 color=0x57F287,
-            )
-            fallback_em.set_footer(
-                text=str(interaction.user),
-                icon_url=(
-                    interaction.user.avatar.url if interaction.user.avatar else None
-                ),
+                footer=str(interaction.user),
             )
             if panel and panel.get("template_id"):
-                from utils.embed import resolve_template
-
-                em = await resolve_template(
-                    self.bot.db, panel["template_id"], fallback_em, **tvars
+                container = await resolve_template_container(
+                    self.bot.db, panel["template_id"], fallback_container, **tvars
                 )
             else:
-                em = fallback_em
+                container = fallback_container
 
-            content = interaction.user.mention
+            mention_text = interaction.user.mention
             if support_role:
-                content += f" {support_role.mention}"
+                mention_text += f" {support_role.mention}"
 
             await thread.send(
-                content=content,
-                embed=em,
-                view=TicketSettings(thread.id, self.bot),
+                view=TicketSettings(
+                    thread.id,
+                    self.bot,
+                    container=container,
+                    header=mention_text,
+                )
             )
             self.thread_id = thread.id
 
             await interaction.response.send_message(
-                f"Your ticket has been created: {thread.mention}",
+                view=green_view(
+                    description=f"{self.bot.yes} Your ticket has been created: {thread.mention}"
+                ),
                 ephemeral=True,
             )
 
 
-class TicketSettings(ui.View):
-    def __init__(self, thread_id: int, bot):
+class TicketSettings(ui.LayoutView):
+    def __init__(
+        self,
+        thread_id: int,
+        bot,
+        container: Optional[ui.Container] = None,
+        header: Optional[str] = None,
+    ):
         self.thread_id = thread_id
         self.bot = bot
         super().__init__(timeout=None)
+
+        self.close_btn = ui.Button(
+            label="Close Ticket",
+            emoji="🔒",
+            style=ButtonStyle.red,
+            custom_id="close_ticket_btn",
+        )
+        self.close_btn.callback = self._close_ticket
+
+        self.transcript_btn = ui.Button(
+            label="Transcript",
+            emoji="📄",
+            style=ButtonStyle.gray,
+            custom_id="ticket_transcript_btn",
+        )
+        self.transcript_btn.callback = self._ticket_transcript
+
+        if header:
+            self.add_item(ui.TextDisplay(header))
+        if container is not None:
+            self.add_item(container)
+        self.add_item(ui.ActionRow(self.close_btn, self.transcript_btn))
 
     async def check_premium(self, guild_id: int) -> bool:
         service = getattr(self.bot, "entitlements", None)
@@ -287,13 +367,7 @@ class TicketSettings(ui.View):
             return False
         return await service.has_feature(guild_id, Feature.TICKETS_TRANSCRIPTS)
 
-    @ui.button(
-        label="Close Ticket",
-        emoji="🔒",
-        style=ButtonStyle.red,
-        custom_id="close_ticket_btn",
-    )
-    async def close_ticket(self, interaction: Interaction, button: ui.Button):
+    async def _close_ticket(self, interaction: Interaction):
         if interaction.guild is None:
             return
 
@@ -303,7 +377,9 @@ class TicketSettings(ui.View):
             or member.guild_permissions.manage_channels
         ):
             return await interaction.response.send_message(
-                "You need **Manage Threads** or **Manage Channels** permission to close tickets.",
+                view=red_view(
+                    description=f"{self.bot.no} You need **Manage Threads** or **Manage Channels** permission to close tickets."
+                ),
                 ephemeral=True,
             )
 
@@ -321,37 +397,40 @@ class TicketSettings(ui.View):
                 )
                 closed_rows = _rowcount(status)
 
-            close_em = discord.Embed(
-                description="🔒 This ticket has been closed and archived.",
-                color=0xED4245,
+            await interaction.response.send_message(
+                view=red_view(
+                    description="🔒 This ticket has been closed and archived."
+                )
             )
-            await interaction.response.send_message(embed=close_em)
             await thread.edit(archived=True, locked=True)
             if self.bot.db and closed_rows == 0:
                 await interaction.followup.send(
-                    "Ticket record was already closed or missing; the thread is archived.",
+                    view=red_view(
+                        description=f"{self.bot.no} Ticket record was already closed or missing; the thread is archived."
+                    ),
                     ephemeral=True,
                 )
         else:
             await interaction.response.send_message(
-                content="Unable to find the ticket thread.", ephemeral=True
+                view=red_view(
+                    description=f"{self.bot.no} Unable to find the ticket thread."
+                ),
+                ephemeral=True,
             )
 
-    @ui.button(
-        label="Transcript",
-        emoji="📄",
-        style=ButtonStyle.gray,
-        custom_id="ticket_transcript_btn",
-    )
-    async def ticket_transcript(self, interaction: Interaction, button: ui.Button):
+    async def _ticket_transcript(self, interaction: Interaction):
         if interaction.guild is None:
             return
 
         is_premium = await self.check_premium(interaction.guild.id)
         if not is_premium:
             return await interaction.response.send_message(
-                "Transcripts are available on **Plus** and **Pro** tiers.\n"
-                f"[Upgrade now]({UPGRADE_URL}).",
+                view=golden_view(
+                    description=(
+                        f"{self.bot.no} Transcripts are available on **Plus** and **Pro** tiers.\n"
+                        f"[Upgrade now]({UPGRADE_URL})."
+                    )
+                ),
                 ephemeral=True,
             )
 
@@ -362,7 +441,9 @@ class TicketSettings(ui.View):
             await chat_exporter.quick_export(thread)
         else:
             await interaction.response.send_message(
-                content="Unable to generate a transcript for this ticket.",
+                view=red_view(
+                    description=f"{self.bot.no} Unable to generate a transcript for this ticket."
+                ),
                 ephemeral=True,
             )
 
@@ -453,19 +534,31 @@ class RoleMenuSelect(discord.ui.Select["RoleMenuView"]):
         await _handle_select(interaction, self.menu_id, self.values)
 
 
-class RoleMenuView(discord.ui.View):
+class RoleMenuView(ui.LayoutView):
     """View used both for sending new menus and for persistent reattachment."""
 
-    def __init__(self, menu: dict, items: list[dict], guild: Optional[discord.Guild]):
+    def __init__(
+        self,
+        menu: dict,
+        items: list[dict],
+        guild: Optional[discord.Guild],
+        container: Optional[ui.Container] = None,
+    ):
         super().__init__(timeout=None)
         menu_id = menu["id"]
         items = items[:DISCORD_MAX_ITEMS]
 
+        if container is not None:
+            self.add_item(container)
+
         if menu.get("type") == "select":
-            self.add_item(RoleMenuSelect(menu_id, menu, items, guild))
+            self.add_item(ui.ActionRow(RoleMenuSelect(menu_id, menu, items, guild)))
         else:
-            for item in items:
-                self.add_item(RoleMenuButton(menu_id, item, guild))
+            for i in range(0, len(items), 5):
+                row_buttons = [
+                    RoleMenuButton(menu_id, item, guild) for item in items[i : i + 5]
+                ]
+                self.add_item(ui.ActionRow(*row_buttons))
 
 
 async def _fetch_menu(
@@ -504,9 +597,9 @@ async def _fetch_items(
     return [dict(r) for r in rows]
 
 
-def build_embed(
+def build_container(
     menu: dict, items: list[dict], guild: Optional[discord.Guild]
-) -> discord.Embed:
+) -> ui.Container:
     title = menu.get("title") or menu["name"]
     description = menu.get("description")
     if not description:
@@ -516,21 +609,18 @@ def build_embed(
             emoji = item.get("emoji") or ""
             bullets.append(f"{emoji} <@&{item['role_id']}> — {label}".strip())
         description = "\n".join(bullets) or "No roles configured yet."
-    return discord.Embed(title=title, description=description, color=0x456DD4)
+    return make_container(title=title, description=description, color=BRAND_COLOR)
 
 
-async def _build_embed_with_template(
+async def _build_container_with_template(
     bot: Lucent,
     menu: dict,
     items: list[dict],
     guild: Optional[discord.Guild],
-) -> discord.Embed:
-    """Build the menu embed, falling back to the inline title/description if no template."""
-
-    from utils.embed import resolve_template
-
-    fallback = build_embed(menu, items, guild)
-    return await resolve_template(bot.db, menu.get("template_id"), fallback)
+) -> ui.Container:
+    """Build the menu container, falling back to the inline title/description if no template."""
+    fallback = build_container(menu, items, guild)
+    return await resolve_template_container(bot.db, menu.get("template_id"), fallback)
 
 
 async def publish_menu(
@@ -542,9 +632,9 @@ async def publish_menu(
     """Post a new menu message and persist its IDs. Returns the sent message."""
 
     guild = getattr(channel, "guild", None)
-    view = RoleMenuView(menu, items, guild)
-    embed = await _build_embed_with_template(bot, menu, items, guild)
-    message = await channel.send(embed=embed, view=view)
+    container = await _build_container_with_template(bot, menu, items, guild)
+    view = RoleMenuView(menu, items, guild, container=container)
+    message = await channel.send(view=view)
     if bot.db:
         await bot.db.execute(
             "UPDATE role_menus SET channel_id=$1, message_id=$2, updated_at=NOW() "
@@ -561,7 +651,7 @@ async def publish_menu(
 async def refresh_menu(
     bot: Lucent, menu_id: int, guild_id: Optional[int] = None
 ) -> bool:
-    """Rebuild the embed + view for an existing posted menu. No-op if not posted."""
+    """Rebuild the container + view for an existing posted menu. No-op if not posted."""
 
     menu = await _fetch_menu(bot, menu_id, guild_id)
     if not menu or not menu.get("message_id") or not menu.get("channel_id"):
@@ -573,11 +663,11 @@ async def refresh_menu(
         return False
 
     items = await _fetch_items(bot, menu_id, menu["guild_id"])
-    view = RoleMenuView(menu, items, guild)
-    embed = await _build_embed_with_template(bot, menu, items, guild)
+    container = await _build_container_with_template(bot, menu, items, guild)
+    view = RoleMenuView(menu, items, guild, container=container)
     try:
         message = await channel.fetch_message(menu["message_id"])
-        await message.edit(embed=embed, view=view)
+        await message.edit(view=view)
     except (discord.NotFound, discord.Forbidden):
         return False
 
@@ -588,15 +678,20 @@ async def refresh_menu(
 async def _ensure_can_use(
     interaction: Interaction, menu: dict
 ) -> tuple[bool, discord.Member | None]:
+    bot: Lucent = interaction.client  # type: ignore[assignment]
     if not interaction.guild or not isinstance(interaction.user, discord.Member):
         await interaction.response.send_message(
-            "Role menus can only be used in a server.", ephemeral=True
+            view=red_view(
+                description=f"{bot.no} Role menus can only be used in a server."
+            ),
+            ephemeral=True,
         )
         return False, None
 
     if not menu.get("enabled", True):
         await interaction.response.send_message(
-            "This role menu is disabled.", ephemeral=True
+            view=red_view(description=f"{bot.no} This role menu is disabled."),
+            ephemeral=True,
         )
         return False, None
 
@@ -604,7 +699,10 @@ async def _ensure_can_use(
     if required:
         if not any(r.id == required for r in interaction.user.roles):
             await interaction.response.send_message(
-                f"You need <@&{required}> to use this menu.", ephemeral=True
+                view=red_view(
+                    description=f"{bot.no} You need <@&{required}> to use this menu."
+                ),
+                ephemeral=True,
             )
             return False, None
 
@@ -618,7 +716,8 @@ async def _handle_button(interaction: Interaction, menu_id: int, role_id: int) -
     )
     if not menu:
         await interaction.response.send_message(
-            "This menu no longer exists.", ephemeral=True
+            view=red_view(description=f"{bot.no} This menu no longer exists."),
+            ephemeral=True,
         )
         return
 
@@ -629,7 +728,8 @@ async def _handle_button(interaction: Interaction, menu_id: int, role_id: int) -
     role = interaction.guild.get_role(role_id)
     if not role:
         await interaction.response.send_message(
-            "That role no longer exists.", ephemeral=True
+            view=red_view(description=f"{bot.no} That role no longer exists."),
+            ephemeral=True,
         )
         return
 
@@ -638,7 +738,9 @@ async def _handle_button(interaction: Interaction, menu_id: int, role_id: int) -
         or role >= interaction.guild.me.top_role
     ):
         await interaction.response.send_message(
-            f"I can't manage **{role.name}** — check my permissions and role position.",
+            view=red_view(
+                description=f"{bot.no} I can't manage **{role.name}** — check my permissions and role position."
+            ),
             ephemeral=True,
         )
         return
@@ -652,7 +754,7 @@ async def _handle_button(interaction: Interaction, menu_id: int, role_id: int) -
     try:
         if has_role:
             await member.remove_roles(role, reason=f"Role menu {menu_id}")
-            msg = f"Removed {role.mention}."
+            msg = f"{bot.yes} Removed {role.mention}."
         else:
             if mode == "single":
                 to_remove = [
@@ -670,25 +772,37 @@ async def _handle_button(interaction: Interaction, menu_id: int, role_id: int) -
                 current_from_menu = menu_role_ids & user_role_ids
                 if len(current_from_menu) >= limit:
                     await interaction.response.send_message(
-                        f"You can only pick **{limit}** role(s) from this menu. "
-                        f"Remove one first.",
+                        view=red_view(
+                            description=(
+                                f"{bot.no} You can only pick **{limit}** role(s) from this menu. "
+                                f"Remove one first."
+                            )
+                        ),
                         ephemeral=True,
                     )
                     return
             await member.add_roles(role, reason=f"Role menu {menu_id}")
-            msg = f"Gave you {role.mention}."
+            msg = f"{bot.yes} Gave you {role.mention}."
     except discord.Forbidden:
         await interaction.response.send_message(
-            "I don't have permission to change your roles.", ephemeral=True
+            view=red_view(
+                description=f"{bot.no} I don't have permission to change your roles."
+            ),
+            ephemeral=True,
         )
         return
     except discord.HTTPException:
         await interaction.response.send_message(
-            "Something went wrong updating your roles.", ephemeral=True
+            view=red_view(
+                description=f"{bot.no} Something went wrong updating your roles."
+            ),
+            ephemeral=True,
         )
         return
 
-    await interaction.response.send_message(msg, ephemeral=True)
+    await interaction.response.send_message(
+        view=green_view(description=msg), ephemeral=True
+    )
 
 
 async def _handle_select(
@@ -700,7 +814,8 @@ async def _handle_select(
     )
     if not menu:
         await interaction.response.send_message(
-            "This menu no longer exists.", ephemeral=True
+            view=red_view(description=f"{bot.no} This menu no longer exists."),
+            ephemeral=True,
         )
         return
 
@@ -710,7 +825,10 @@ async def _handle_select(
 
     if not interaction.guild.me.guild_permissions.manage_roles:
         await interaction.response.send_message(
-            "I'm missing the Manage Roles permission.", ephemeral=True
+            view=red_view(
+                description=f"{bot.no} I'm missing the Manage Roles permission."
+            ),
+            ephemeral=True,
         )
         return
 
@@ -749,12 +867,18 @@ async def _handle_select(
             await member.remove_roles(*to_remove, reason=f"Role menu {menu_id} select")
     except discord.Forbidden:
         await interaction.response.send_message(
-            "I don't have permission to change your roles.", ephemeral=True
+            view=red_view(
+                description=f"{bot.no} I don't have permission to change your roles."
+            ),
+            ephemeral=True,
         )
         return
     except discord.HTTPException:
         await interaction.response.send_message(
-            "Something went wrong updating your roles.", ephemeral=True
+            view=red_view(
+                description=f"{bot.no} Something went wrong updating your roles."
+            ),
+            ephemeral=True,
         )
         return
 
@@ -763,5 +887,7 @@ async def _handle_select(
         parts.append("**+** " + ", ".join(r.mention for r in to_add))
     if to_remove:
         parts.append("**−** " + ", ".join(r.mention for r in to_remove))
-    summary = "\n".join(parts) if parts else "No changes."
-    await interaction.response.send_message(summary, ephemeral=True)
+    summary = f"{bot.yes} " + ("\n".join(parts) if parts else "No changes.")
+    await interaction.response.send_message(
+        view=green_view(description=summary), ephemeral=True
+    )

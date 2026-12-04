@@ -41,7 +41,13 @@ from services.protection import (
     module_defaults,
 )
 from utils.config import UPGRADE_URL
-from utils.embed import green_embed, orange_embed, red_embed
+from utils.container import (
+    green_container,
+    green_view,
+    orange_container,
+    orange_view,
+    red_view,
+)
 from utils.ui import TicketView
 from workflows import (
     CURRENT_SCHEMA_VERSION,
@@ -207,7 +213,10 @@ class AntiAltModal(ui.Modal, title="Anti-Alt settings"):
             )
         except ValueError:
             await interaction.response.send_message(
-                "Enter whole numbers for age, level, and role ID.", ephemeral=True
+                view=red_view(
+                    description=f"{self.cog.bot.no} Enter whole numbers for age, level, and role ID."
+                ),
+                ephemeral=True,
             )
             return
         guild = interaction.guild
@@ -217,7 +226,9 @@ class AntiAltModal(ui.Modal, title="Anti-Alt settings"):
             or (role_id and (guild is None or guild.get_role(role_id) is None))
         ):
             await interaction.response.send_message(
-                "Use an age from 1–36500 days, level 1–3, and a role from this server.",
+                view=red_view(
+                    description=f"{self.cog.bot.no} Use an age from 1–36500 days, level 1–3, and a role from this server."
+                ),
                 ephemeral=True,
             )
             return
@@ -225,7 +236,10 @@ class AntiAltModal(ui.Modal, title="Anti-Alt settings"):
         config.update(enabled=True, min_age=age, level=level, restricted_role=role_id)
         await self.cog.protection.set_antialt(self.guild_id, config)
         await interaction.response.send_message(
-            "Anti-Alt settings saved and enabled.", ephemeral=True
+            view=green_view(
+                description=f"{self.cog.bot.yes} Anti-Alt settings saved and enabled."
+            ),
+            ephemeral=True,
         )
 
 
@@ -248,12 +262,17 @@ class ModuleSettingsModal(ui.Modal, title="Protection module settings"):
             values = json.loads(self.settings_json.value or "{}")
         except json.JSONDecodeError:
             await interaction.response.send_message(
-                "Enter valid JSON settings.", ephemeral=True
+                view=red_view(
+                    description=f"{self.cog.bot.no} Enter valid JSON settings."
+                ),
+                ephemeral=True,
             )
             return
         if not isinstance(values, dict) or "enabled" in values:
             await interaction.response.send_message(
-                "Settings must be a JSON object; use the module toggle to enable it.",
+                view=red_view(
+                    description=f"{self.cog.bot.no} Settings must be a JSON object; use the module toggle to enable it."
+                ),
                 ephemeral=True,
             )
             return
@@ -261,7 +280,10 @@ class ModuleSettingsModal(ui.Modal, title="Protection module settings"):
         if unsupported:
             names = ", ".join(sorted(unsupported))
             await interaction.response.send_message(
-                f"Unsupported settings for `{self.module}`: {names}.", ephemeral=True
+                view=red_view(
+                    description=f"{self.cog.bot.no} Unsupported settings for `{self.module}`: {names}."
+                ),
+                ephemeral=True,
             )
             return
         tier = await self.cog.tier(self.guild_id)
@@ -271,7 +293,9 @@ class ModuleSettingsModal(ui.Modal, title="Protection module settings"):
         )
         if tier < required:
             await interaction.response.send_message(
-                f"Changing module thresholds requires {plan(required).name}. {UPGRADE_URL}",
+                view=orange_view(
+                    description=f"{self.cog.bot.no} Changing module thresholds requires {plan(required).name}. {UPGRADE_URL}"
+                ),
                 ephemeral=True,
             )
             return
@@ -279,7 +303,10 @@ class ModuleSettingsModal(ui.Modal, title="Protection module settings"):
         config[self.module] = {**(config.get(self.module) or {}), **values}
         await self.cog.protection.set_automod(self.guild_id, config)
         await interaction.response.send_message(
-            f"Saved settings for `{self.module}`.", ephemeral=True
+            view=green_view(
+                description=f"{self.cog.bot.yes} Saved settings for `{self.module}`."
+            ),
+            ephemeral=True,
         )
 
 
@@ -297,25 +324,37 @@ class ModerationDefaultsModal(ui.Modal, title="Moderation defaults"):
             days = int(self.warn_decay.value)
         except ValueError:
             await interaction.response.send_message(
-                "Enter a whole number of days.", ephemeral=True
+                view=red_view(
+                    description=f"{self.cog.bot.no} Enter a whole number of days."
+                ),
+                ephemeral=True,
             )
             return
         if not 0 <= days <= 3650:
             await interaction.response.send_message(
-                "Use a value from 0 to 3650 days.", ephemeral=True
+                view=red_view(
+                    description=f"{self.cog.bot.no} Use a value from 0 to 3650 days."
+                ),
+                ephemeral=True,
             )
             return
         tier = await self.cog.tier(self.guild_id)
         if days and tier < Tier.PRO:
             await interaction.response.send_message(
-                f"Warning decay requires Pro. {UPGRADE_URL}", ephemeral=True
+                view=orange_view(
+                    description=f"{self.cog.bot.no} Warning decay requires Pro. {UPGRADE_URL}"
+                ),
+                ephemeral=True,
             )
             return
         config = await self.cog.protection.automod(self.guild_id)
         config["warn_decay_days"] = days
         await self.cog.protection.set_automod(self.guild_id, config)
         await interaction.response.send_message(
-            f"Warning decay set to {days} days.", ephemeral=True
+            view=green_view(
+                description=f"{self.cog.bot.yes} Warning decay set to {days} days."
+            ),
+            ephemeral=True,
         )
 
 
@@ -344,7 +383,10 @@ class WarningThresholdModal(ui.Modal, title="Add warning threshold"):
             unban_days = int(self.unban_days.value) if self.unban_days.value else None
         except ValueError:
             await interaction.response.send_message(
-                "Warn count and durations must be whole numbers.", ephemeral=True
+                view=red_view(
+                    description=f"{self.cog.bot.no} Warn count and durations must be whole numbers."
+                ),
+                ephemeral=True,
             )
             return
         action = self.action.value.casefold()
@@ -356,7 +398,9 @@ class WarningThresholdModal(ui.Modal, title="Add warning threshold"):
             or (unban_days is not None and unban_days < 1)
         ):
             await interaction.response.send_message(
-                "Check the warn count, action, and positive duration values.",
+                view=red_view(
+                    description=f"{self.cog.bot.no} Check the warn count, action, and positive duration values."
+                ),
                 ephemeral=True,
             )
             return
@@ -369,14 +413,21 @@ class WarningThresholdModal(ui.Modal, title="Add warning threshold"):
             >= cap
         ):
             await interaction.response.send_message(
-                quota_message(Limit.AUTOMOD_THRESHOLDS, tier, used=len(existing))
-                + f"\n{UPGRADE_URL}",
+                view=orange_view(
+                    description=(
+                        f"{self.cog.bot.no} {quota_message(Limit.AUTOMOD_THRESHOLDS, tier, used=len(existing))}\n"
+                        f"{UPGRADE_URL}"
+                    )
+                ),
                 ephemeral=True,
             )
             return
         if action in {"tempban", "role_add", "role_remove"} and tier < Tier.PRO:
             await interaction.response.send_message(
-                f"That action requires Pro. {UPGRADE_URL}", ephemeral=True
+                view=orange_view(
+                    description=f"{self.cog.bot.no} That action requires Pro. {UPGRADE_URL}"
+                ),
+                ephemeral=True,
             )
             return
         entry: dict[str, Any] = {"warns": warns, "action": action}
@@ -390,7 +441,10 @@ class WarningThresholdModal(ui.Modal, title="Add warning threshold"):
         ] + [entry]
         await self.cog.protection.set_automod(self.guild_id, config)
         await interaction.response.send_message(
-            f"Saved threshold: {warns} warns → {action}.", ephemeral=True
+            view=green_view(
+                description=f"{self.cog.bot.yes} Saved threshold: {warns} warns → {action}."
+            ),
+            ephemeral=True,
         )
 
 
@@ -411,7 +465,8 @@ class TicketPanelModal(ui.Modal, title="Create ticket panel"):
         guild = interaction.guild
         if guild is None:
             await interaction.response.send_message(
-                "Use this in a server.", ephemeral=True
+                view=red_view(description=f"{self.cog.bot.no} Use this in a server."),
+                ephemeral=True,
             )
             return
         try:
@@ -421,14 +476,20 @@ class TicketPanelModal(ui.Modal, title="Create ticket panel"):
             )
         except ValueError:
             await interaction.response.send_message(
-                "Channel and role IDs must be numbers.", ephemeral=True
+                view=red_view(
+                    description=f"{self.cog.bot.no} Channel and role IDs must be numbers."
+                ),
+                ephemeral=True,
             )
             return
         channel = guild.get_channel(channel_id)
         role = guild.get_role(role_id) if role_id else None
         if not isinstance(channel, discord.TextChannel) or (role_id and role is None):
             await interaction.response.send_message(
-                "Choose a valid text channel and staff role ID.", ephemeral=True
+                view=red_view(
+                    description=f"{self.cog.bot.no} Choose a valid text channel and staff role ID."
+                ),
+                ephemeral=True,
             )
             return
         if (
@@ -436,22 +497,27 @@ class TicketPanelModal(ui.Modal, title="Create ticket panel"):
             or not interaction.user.guild_permissions.manage_threads
         ):
             await interaction.response.send_message(
-                "You need Manage Threads to create a ticket panel.", ephemeral=True
+                view=red_view(
+                    description=f"{self.cog.bot.no} You need Manage Threads to create a ticket panel."
+                ),
+                ephemeral=True,
             )
             return
         if not channel.permissions_for(guild.me).send_messages:
             await interaction.response.send_message(
-                "I need permission to send messages in that channel.", ephemeral=True
+                view=red_view(
+                    description=f"{self.cog.bot.no} I need permission to send messages in that channel."
+                ),
+                ephemeral=True,
             )
             return
         await interaction.response.defer(ephemeral=True)
-        embed = discord.Embed(
+        panel_container = green_container(
             title="Support Tickets",
             description="Click below to open a private support ticket.",
-            color=0x456DD4,
         )
-        view = TicketView(self.cog.bot)
-        message = await channel.send(embed=embed, view=view)
+        view = TicketView(self.cog.bot, container=panel_container)
+        message = await channel.send(view=view)
         panel = await self.cog.tickets.create_panel(
             guild.id,
             channel.id,
@@ -462,27 +528,43 @@ class TicketPanelModal(ui.Modal, title="Create ticket panel"):
         if panel is None:
             await message.delete()
             return await interaction.followup.send(
-                "Ticket storage is unavailable.", ephemeral=True
+                view=red_view(
+                    description=f"{self.cog.bot.no} Ticket storage is unavailable."
+                ),
+                ephemeral=True,
             )
         self.cog.bot.add_view(view, message_id=message.id)
         await interaction.followup.send(
-            f"Ticket panel **{panel['name']}** created in {channel.mention}.",
+            view=green_view(
+                description=f"{self.cog.bot.yes} Ticket panel **{panel['name']}** created in {channel.mention}."
+            ),
             ephemeral=True,
         )
 
 
-class SetupView(discord.ui.View):
+class SetupView(discord.ui.LayoutView):
     """Base view restricting controls to the user who opened the setup."""
 
     def __init__(self, user_id: int, timeout: float = 300) -> None:
         super().__init__(timeout=timeout)
         self.user_id = user_id
 
+    def _set_layout(self, container: ui.Container, *rows: ui.Item[Any]) -> None:
+        self.clear_items()
+        self.add_item(container)
+        for row in rows:
+            self.add_item(row)
+
     async def interaction_check(self, interaction: Interaction) -> bool:
         if interaction.user.id == self.user_id:
             return True
+        bot = getattr(interaction, "client", None)
+        no = getattr(bot, "no", "❌")
         await interaction.response.send_message(
-            "This setup menu belongs to the person who opened it.", ephemeral=True
+            view=red_view(
+                description=f"{no} This setup menu belongs to the person who opened it."
+            ),
+            ephemeral=True,
         )
         return False
 
@@ -493,11 +575,15 @@ class SetupView(discord.ui.View):
             "Setup component failed",
             exc_info=(type(error), error, error.__traceback__),
         )
-        message = "Lucent could not save that setting. Please try again."
+        bot = getattr(interaction, "client", None)
+        no = getattr(bot, "no", "❌")
+        view = red_view(
+            description=f"{no} Lucent could not save that setting. Please try again."
+        )
         if interaction.response.is_done():
-            await interaction.followup.send(message, ephemeral=True)
+            await interaction.followup.send(view=view, ephemeral=True)
         else:
-            await interaction.response.send_message(message, ephemeral=True)
+            await interaction.response.send_message(view=view, ephemeral=True)
 
 
 class WorkflowBuilder:
@@ -618,119 +704,143 @@ class SetupHubView(SetupView):
         self.tier = Tier.FREE if tier is None else tier
         self.workflow = WorkflowBuilder(guild_id)
 
-    def embed(self) -> discord.Embed:
-        em = green_embed(title="Lucent Setup", timestamp=True)
-        em.description = (
-            "Bring your server operations together in one place. "
-            "Use `@Lucent help` for the full command guide."
+        self.safety_btn = ui.Button(
+            label="Safety",
+            emoji="<:raidreport:1268857575919714376>",
+            style=ButtonStyle.primary,
         )
-        em.add_field(name="Plan", value=_plan_line(self.tier), inline=False)
-        em.add_field(
-            name="<:raidreport:1268857575919714376>  Safety",
-            value="Configure AutoMod, Anti-Alt, protection thresholds, and join-rate response.",
-            inline=False,
-        )
-        em.add_field(
-            name="<:discordcog:1497265278550016110>  Workflows",
-            value="Create an automation with a trigger, optional conditions, and an action.",
-            inline=False,
-        )
-        em.add_field(
-            name="<:textchannel:1268867364183605248>  Channels",
-            value="Choose where Lucent sends server audit logs.",
-            inline=False,
-        )
-        em.add_field(
-            name="<:tickets:1268867314292625469>  Tickets",
-            value="Create a ticket panel and choose its channel and staff role.",
-            inline=False,
-        )
-        em.add_field(
-            name="<:certified_mod_badge:1268876753883889706>  Moderation & Server",
-            value="Review warning defaults and the server settings Lucent reads.",
-            inline=False,
-        )
-        return em
+        self.safety_btn.callback = self.safety
 
-    @ui.button(
-        label="Safety",
-        emoji="<:raidreport:1268857575919714376>",
-        style=ButtonStyle.primary,
-    )
-    async def safety(self, interaction: Interaction, button: ui.Button) -> None:
+        self.workflows_btn = ui.Button(
+            label="Workflows",
+            emoji="<:discordcog:1497265278550016110>",
+            style=ButtonStyle.primary,
+        )
+        self.workflows_btn.callback = self.workflows
+
+        self.channels_btn = ui.Button(
+            label="Channels",
+            emoji="<:textchannel:1268867364183605248>",
+            style=ButtonStyle.primary,
+        )
+        self.channels_btn.callback = self.channels
+
+        self.tickets_btn = ui.Button(
+            label="Tickets",
+            emoji="<:tickets:1268867314292625469>",
+            style=ButtonStyle.primary,
+        )
+        self.tickets_btn.callback = self.ticket_setup
+
+        self.moderation_btn = ui.Button(
+            label="Moderation",
+            emoji="<:certified_mod_badge:1268876753883889706>",
+            style=ButtonStyle.primary,
+        )
+        self.moderation_btn.callback = self.moderation_setup
+
+        self.server_btn = ui.Button(
+            label="Server", emoji="🏠", style=ButtonStyle.success
+        )
+        self.server_btn.callback = self.server_setup
+
+        self._set_layout(
+            self.container(),
+            ui.ActionRow(
+                self.safety_btn,
+                self.workflows_btn,
+                self.channels_btn,
+                self.tickets_btn,
+                self.moderation_btn,
+            ),
+            ui.ActionRow(self.server_btn),
+        )
+
+    def container(self) -> ui.Container:
+        return green_container(
+            title="Lucent Setup",
+            description=(
+                "Bring your server operations together in one place. "
+                "Use `@Lucent help` for the full command guide."
+            ),
+            fields=[
+                ("Plan", _plan_line(self.tier)),
+                (
+                    "<:raidreport:1268857575919714376>  Safety",
+                    "Configure AutoMod, Anti-Alt, protection thresholds, and join-rate response.",
+                ),
+                (
+                    "<:discordcog:1497265278550016110>  Workflows",
+                    "Create an automation with a trigger, optional conditions, and an action.",
+                ),
+                (
+                    "<:textchannel:1268867364183605248>  Channels",
+                    "Choose where Lucent sends server audit logs.",
+                ),
+                (
+                    "<:tickets:1268867314292625469>  Tickets",
+                    "Create a ticket panel and choose its channel and staff role.",
+                ),
+                (
+                    "<:certified_mod_badge:1268876753883889706>  Moderation & Server",
+                    "Review warning defaults and the server settings Lucent reads.",
+                ),
+            ],
+            timestamp=True,
+        )
+
+    async def safety(self, interaction: Interaction) -> None:
         await interaction.response.defer()
-        await interaction.edit_original_response(
-            embed=await self.cog.safety_embed(self.guild_id),
-            view=SetupSafetyView(self),
-        )
+        c = await self.cog.safety_container(self.guild_id)
+        await interaction.edit_original_response(view=SetupSafetyView(self, c))
 
-    @ui.button(
-        label="Workflows",
-        emoji="<:discordcog:1497265278550016110>",
-        style=ButtonStyle.primary,
-    )
-    async def workflows(self, interaction: Interaction, button: ui.Button) -> None:
-        view = WorkflowTypeView(self)
-        await interaction.response.edit_message(
-            embed=self.cog.workflow_embed(self.workflow), view=view
-        )
+    async def workflows(self, interaction: Interaction) -> None:
+        c = self.cog.workflow_container(self.workflow)
+        await interaction.response.edit_message(view=WorkflowTypeView(self, c))
 
-    @ui.button(
-        label="Channels",
-        emoji="<:textchannel:1268867364183605248>",
-        style=ButtonStyle.primary,
-    )
-    async def channels(self, interaction: Interaction, button: ui.Button) -> None:
+    async def channels(self, interaction: Interaction) -> None:
         await interaction.response.defer()
         config = await self.cog.logs.get(self.guild_id)
+        c = await self.cog.channels_container(self.guild_id)
         await interaction.edit_original_response(
-            embed=await self.cog.channels_embed(self.guild_id),
-            view=SetupChannelsView(self, config.get("log_modules") or ["all"]),
+            view=SetupChannelsView(self, config.get("log_modules") or ["all"], c)
         )
 
-    @ui.button(
-        label="Tickets",
-        emoji="<:tickets:1268867314292625469>",
-        style=ButtonStyle.primary,
-    )
-    async def ticket_setup(self, interaction: Interaction, button: ui.Button) -> None:
+    async def ticket_setup(self, interaction: Interaction) -> None:
         await interaction.response.defer()
         panels = await self.cog.tickets.list_panels(self.guild_id)
-        await interaction.edit_original_response(
-            embed=await self.cog.tickets_embed(self.guild_id),
-            view=TicketSetupView(self, panels),
-        )
+        c = await self.cog.tickets_container(self.guild_id)
+        await interaction.edit_original_response(view=TicketSetupView(self, panels, c))
 
-    @ui.button(
-        label="Moderation",
-        emoji="<:certified_mod_badge:1268876753883889706>",
-        style=ButtonStyle.primary,
-    )
-    async def moderation_setup(
-        self, interaction: Interaction, button: ui.Button
-    ) -> None:
+    async def moderation_setup(self, interaction: Interaction) -> None:
         await interaction.response.defer()
-        await interaction.edit_original_response(
-            embed=await self.cog.moderation_embed(self.guild_id),
-            view=SetupSummaryView(self),
-        )
+        c = await self.cog.moderation_container(self.guild_id)
+        await interaction.edit_original_response(view=SetupSummaryView(self, c))
 
-    @ui.button(label="Server", emoji="🏠", style=ButtonStyle.success)
-    async def server_setup(self, interaction: Interaction, button: ui.Button) -> None:
-        await interaction.response.edit_message(
-            embed=self.cog.server_embed(interaction.guild), view=ServerSetupView(self)
-        )
+    async def server_setup(self, interaction: Interaction) -> None:
+        c = self.cog.server_container(interaction.guild)
+        await interaction.response.edit_message(view=ServerSetupView(self, c))
 
 
 class ServerSetupView(SetupView):
-    def __init__(self, parent: SetupHubView) -> None:
+    def __init__(
+        self, parent: SetupHubView, container: ui.Container | None = None
+    ) -> None:
         super().__init__(parent.user_id)
         self.hub = parent
-        self.add_item(_VerificationSelect(parent))
+        self.back_btn = ui.Button(label="Back", style=ButtonStyle.gray)
+        self.back_btn.callback = self.back
+        c = container or parent.cog.server_container(
+            parent.cog.bot.get_guild(parent.guild_id)
+        )
+        self._set_layout(
+            c,
+            ui.ActionRow(_VerificationSelect(parent)),
+            ui.ActionRow(self.back_btn),
+        )
 
-    @ui.button(label="Back", style=ButtonStyle.gray)
-    async def back(self, interaction: Interaction, button: ui.Button) -> None:
-        await interaction.response.edit_message(embed=self.hub.embed(), view=self.hub)
+    async def back(self, interaction: Interaction) -> None:
+        await interaction.response.edit_message(view=self.hub)
 
 
 class _VerificationSelect(ui.Select):
@@ -749,26 +859,33 @@ class _VerificationSelect(ui.Select):
 
     async def callback(self, interaction: Interaction) -> None:
         guild = interaction.guild
+        no = self.hub.cog.bot.no
         if (
             guild is None
             or not isinstance(interaction.user, discord.Member)
             or not interaction.user.guild_permissions.manage_guild
         ):
             await interaction.response.send_message(
-                "You need Manage Server to change this setting.", ephemeral=True
+                view=red_view(
+                    description=f"{no} You need Manage Server to change this setting."
+                ),
+                ephemeral=True,
             )
             return
         bot_member = guild.me
         if bot_member is None or not bot_member.guild_permissions.manage_guild:
             await interaction.response.send_message(
-                "Lucent needs Manage Server to change the verification level.",
+                view=red_view(
+                    description=f"{no} Lucent needs Manage Server to change the verification level."
+                ),
                 ephemeral=True,
             )
             return
         level = getattr(discord.VerificationLevel, self.values[0], None)
         if level is None:
             await interaction.response.send_message(
-                "Choose a valid verification level.", ephemeral=True
+                view=red_view(description=f"{no} Choose a valid verification level."),
+                ephemeral=True,
             )
             return
         await interaction.response.defer()
@@ -778,31 +895,40 @@ class _VerificationSelect(ui.Select):
             )
         except discord.HTTPException:
             return await interaction.followup.send(
-                "Discord could not update the verification level.", ephemeral=True
+                view=red_view(
+                    description=f"{no} Discord could not update the verification level."
+                ),
+                ephemeral=True,
             )
-        await interaction.edit_original_response(
-            embed=self.hub.cog.server_embed(guild), view=ServerSetupView(self.hub)
-        )
+        c = self.hub.cog.server_container(guild)
+        await interaction.edit_original_response(view=ServerSetupView(self.hub, c))
 
 
 class TicketSetupView(SetupView):
     def __init__(
-        self, parent: SetupHubView, panels: list[dict[str, Any]] | None = None
+        self,
+        parent: SetupHubView,
+        panels: list[dict[str, Any]] | None = None,
+        container: ui.Container | None = None,
     ) -> None:
         super().__init__(parent.user_id)
         self.parent = parent
+        self.create_btn = ui.Button(label="Create panel", style=ButtonStyle.success)
+        self.create_btn.callback = self.create_panel
+        self.back_btn = ui.Button(label="Back", style=ButtonStyle.gray)
+        self.back_btn.callback = self.back
+        rows: list[ui.Item[Any]] = []
         if panels:
-            self.add_item(_TicketPanelSelect(parent, panels))
+            rows.append(ui.ActionRow(_TicketPanelSelect(parent, panels)))
+        rows.append(ui.ActionRow(self.create_btn, self.back_btn))
+        c = container or green_container(title="Ticket Configuration")
+        self._set_layout(c, *rows)
 
-    @ui.button(label="Create panel", style=ButtonStyle.success)
-    async def create_panel(self, interaction: Interaction, button: ui.Button) -> None:
+    async def create_panel(self, interaction: Interaction) -> None:
         await interaction.response.send_modal(TicketPanelModal(self.parent.cog))
 
-    @ui.button(label="Back", style=ButtonStyle.gray)
-    async def back(self, interaction: Interaction, button: ui.Button) -> None:
-        await interaction.response.edit_message(
-            embed=self.parent.embed(), view=self.parent
-        )
+    async def back(self, interaction: Interaction) -> None:
+        await interaction.response.edit_message(view=self.parent)
 
 
 class _TicketPanelSelect(ui.Select):
@@ -828,59 +954,93 @@ class _TicketPanelSelect(ui.Select):
             self.hub.guild_id, int(panel["id"]), not bool(panel["enabled"])
         )
         panels = await self.hub.cog.tickets.list_panels(self.hub.guild_id)
+        c = await self.hub.cog.tickets_container(self.hub.guild_id)
         await interaction.edit_original_response(
-            embed=await self.hub.cog.tickets_embed(self.hub.guild_id),
-            view=TicketSetupView(self.hub, panels),
+            view=TicketSetupView(self.hub, panels, c)
         )
 
 
 class SetupSummaryView(SetupView):
-    def __init__(self, parent: SetupHubView) -> None:
+    def __init__(
+        self, parent: SetupHubView, container: ui.Container | None = None
+    ) -> None:
         super().__init__(parent.user_id)
         self.parent = parent
+        self.warn_btn = ui.Button(
+            label="Add warning threshold", style=ButtonStyle.primary
+        )
+        self.warn_btn.callback = self.warning_threshold
+        self.defaults_btn = ui.Button(
+            label="Moderation defaults", style=ButtonStyle.secondary
+        )
+        self.defaults_btn.callback = self.moderation_defaults
+        self.back_btn = ui.Button(label="Back", style=ButtonStyle.gray)
+        self.back_btn.callback = self.back
+        c = container or green_container(title="Moderation Configuration")
+        self._set_layout(
+            c, ui.ActionRow(self.warn_btn, self.defaults_btn, self.back_btn)
+        )
 
-    @ui.button(label="Add warning threshold", style=ButtonStyle.primary)
-    async def warning_threshold(
-        self, interaction: Interaction, button: ui.Button
-    ) -> None:
+    async def warning_threshold(self, interaction: Interaction) -> None:
         await interaction.response.send_modal(
             WarningThresholdModal(self.parent.cog, self.parent.guild_id)
         )
 
-    @ui.button(label="Moderation defaults", style=ButtonStyle.secondary)
-    async def moderation_defaults(
-        self, interaction: Interaction, button: ui.Button
-    ) -> None:
+    async def moderation_defaults(self, interaction: Interaction) -> None:
         await interaction.response.send_modal(
             ModerationDefaultsModal(self.parent.cog, self.parent.guild_id)
         )
 
-    @ui.button(label="Back", style=ButtonStyle.gray)
-    async def back(self, interaction: Interaction, button: ui.Button) -> None:
-        await interaction.response.edit_message(
-            embed=self.parent.embed(), view=self.parent
-        )
+    async def back(self, interaction: Interaction) -> None:
+        await interaction.response.edit_message(view=self.parent)
 
 
 class SetupSafetyView(SetupView):
-    def __init__(self, parent: SetupHubView) -> None:
+    def __init__(
+        self, parent: SetupHubView, container: ui.Container | None = None
+    ) -> None:
         super().__init__(parent.user_id)
         self.parent = parent
+        self.module_select = ui.Select(
+            placeholder="Toggle a safety module…",
+            options=[
+                SelectOption(label=module, value=module) for module in ALL_MODULES[:25]
+            ],
+        )
+        self.module_select.callback = self.module
 
-    @ui.select(
-        placeholder="Toggle a safety module…",
-        options=[
-            SelectOption(label=module, value=module) for module in ALL_MODULES[:25]
-        ],
-    )
-    async def module(self, interaction: Interaction, select: ui.Select) -> None:
-        module = select.values[0]
+        self.toggle_btn = ui.Button(label="Toggle AutoMod", style=ButtonStyle.primary)
+        self.toggle_btn.callback = self.toggle_automod
+
+        self.antialt_btn = ui.Button(
+            label="Anti-Alt settings", style=ButtonStyle.secondary
+        )
+        self.antialt_btn.callback = self.antialt_settings
+
+        self.thresholds_btn = ui.Button(
+            label="Configure module thresholds", style=ButtonStyle.secondary
+        )
+        self.thresholds_btn.callback = self.module_settings
+
+        self.back_btn = ui.Button(label="Back", style=ButtonStyle.gray)
+        self.back_btn.callback = self.back
+
+        self._rows = [
+            ui.ActionRow(self.module_select),
+            ui.ActionRow(self.toggle_btn, self.antialt_btn, self.thresholds_btn),
+            ui.ActionRow(self.back_btn),
+        ]
+        c = container or green_container(title="Safety Configuration")
+        self._set_layout(c, *self._rows)
+
+    async def module(self, interaction: Interaction) -> None:
+        module = self.module_select.values[0]
         await interaction.response.defer()
         tier = await self.parent.cog.tier(self.parent.guild_id)
         required = self.parent.cog.protection.required_tier(module)
         if tier < required:
             await interaction.followup.send(
-                embed=red_embed(
+                view=red_view(
                     description=(
                         f"{self.parent.cog.bot.no} `{module}` requires the "
                         f"{plan(required).name} plan. [Upgrade]({UPGRADE_URL})"
@@ -898,9 +1058,9 @@ class SetupSafetyView(SetupView):
                 active = enabled_modules(config)
                 if len(active) >= cap:
                     await interaction.followup.send(
-                        embed=orange_embed(
+                        view=orange_view(
                             description=(
-                                f"🔒 {quota_message(Limit.AUTOMOD_MODULES, tier, used=len(active))}\n"
+                                f"{self.parent.cog.bot.no} {quota_message(Limit.AUTOMOD_MODULES, tier, used=len(active))}\n"
                                 f"Disable an active module first, or [compare plans]({UPGRADE_URL})."
                             )
                         ),
@@ -916,66 +1076,106 @@ class SetupSafetyView(SetupView):
 
         await self.parent.cog.protection.update(self.parent.guild_id, "automod", mutate)
         state = "enabled" if not current else "disabled"
-        await interaction.edit_original_response(
-            embed=orange_embed(
+        self._set_layout(
+            orange_container(
                 description=f"{self.parent.cog.bot.yes} `{module}` {state}."
             ),
-            view=self,
+            *self._rows,
         )
+        await interaction.edit_original_response(view=self)
 
-    @ui.button(label="Toggle AutoMod", style=ButtonStyle.primary, row=1)
-    async def toggle_automod(self, interaction: Interaction, button: ui.Button) -> None:
+    async def toggle_automod(self, interaction: Interaction) -> None:
         await interaction.response.defer()
         config = await self.parent.cog.protection.automod(self.parent.guild_id)
         config["enabled"] = not bool(config.get("enabled"))
         await self.parent.cog.protection.set_automod(self.parent.guild_id, config)
-        await interaction.edit_original_response(
-            embed=orange_embed(
-                description=f"AutoMod {'enabled' if config['enabled'] else 'disabled'}."
+        self._set_layout(
+            orange_container(
+                description=f"{self.parent.cog.bot.yes} AutoMod {'enabled' if config['enabled'] else 'disabled'}."
             ),
-            view=self,
+            *self._rows,
         )
+        await interaction.edit_original_response(view=self)
 
-    @ui.button(label="Anti-Alt settings", style=ButtonStyle.secondary, row=1)
-    async def antialt_settings(
-        self, interaction: Interaction, button: ui.Button
-    ) -> None:
+    async def antialt_settings(self, interaction: Interaction) -> None:
         await interaction.response.send_modal(
             AntiAltModal(self.parent.cog, self.parent.guild_id)
         )
 
-    @ui.button(label="Configure module thresholds", style=ButtonStyle.secondary, row=2)
-    async def module_settings(
-        self, interaction: Interaction, button: ui.Button
-    ) -> None:
+    async def module_settings(self, interaction: Interaction) -> None:
+        c = green_container(
+            title="Protection thresholds",
+            description="Choose a module, then edit its supported threshold values as JSON. Values are normalized and bounded by Lucent.",
+        )
         await interaction.response.edit_message(
-            embed=green_embed(
-                title="Protection thresholds",
-                description="Choose a module, then edit its supported threshold values as JSON. Values are normalized and bounded by Lucent.",
-            ),
-            view=ProtectionSettingsView(self.parent),
+            view=ProtectionSettingsView(self.parent, c)
         )
 
-    @ui.button(label="Back", style=ButtonStyle.gray)
-    async def back(self, interaction: Interaction, button: ui.Button) -> None:
-        await interaction.response.edit_message(
-            embed=self.parent.embed(), view=self.parent
-        )
+    async def back(self, interaction: Interaction) -> None:
+        await interaction.response.edit_message(view=self.parent)
 
 
 class WorkflowTypeView(SetupView):
-    def __init__(self, parent: SetupHubView) -> None:
+    def __init__(
+        self, parent: SetupHubView, container: ui.Container | None = None
+    ) -> None:
         super().__init__(parent.user_id)
         self.parent = parent
 
-    @ui.select(
-        placeholder="Trigger…",
-        options=[
-            SelectOption(label=label, value=value) for value, label in TRIGGERS.items()
-        ],
-    )
-    async def trigger(self, interaction: Interaction, select: ui.Select) -> None:
-        self.parent.workflow.trigger = select.values[0]
+        self.trigger_select = ui.Select(
+            placeholder="Trigger…",
+            options=[
+                SelectOption(label=label, value=value)
+                for value, label in TRIGGERS.items()
+            ],
+        )
+        self.trigger_select.callback = self.trigger
+
+        self.condition_select = ui.Select(
+            placeholder="Condition…",
+            options=[
+                SelectOption(label=label, value=value)
+                for value, label in CONDITIONS.items()
+            ],
+        )
+        self.condition_select.callback = self.condition
+
+        self.action_select = ui.Select(
+            placeholder="Action…",
+            options=[
+                SelectOption(label=label, value=value)
+                for value, label in ACTIONS.items()
+            ],
+        )
+        self.action_select.callback = self.action
+
+        self.name_btn = ui.Button(label="Name", style=ButtonStyle.secondary)
+        self.name_btn.callback = self.name
+
+        self.review_btn = ui.Button(label="Review", style=ButtonStyle.primary)
+        self.review_btn.callback = self.review
+
+        self.back_btn = ui.Button(label="Back", style=ButtonStyle.gray)
+        self.back_btn.callback = self.back
+
+        self.manage_btn = ui.Button(
+            label="Manage workflows", style=ButtonStyle.secondary
+        )
+        self.manage_btn.callback = self.manage
+
+        self._rows = [
+            ui.ActionRow(self.trigger_select),
+            ui.ActionRow(self.condition_select),
+            ui.ActionRow(self.action_select),
+            ui.ActionRow(
+                self.name_btn, self.review_btn, self.back_btn, self.manage_btn
+            ),
+        ]
+        c = container or parent.cog.workflow_container(parent.workflow)
+        self._set_layout(c, *self._rows)
+
+    async def trigger(self, interaction: Interaction) -> None:
+        self.parent.workflow.trigger = self.trigger_select.values[0]
         if self.parent.workflow.trigger == "role_update":
             modal = _ReasonModal(
                 "Role update trigger",
@@ -986,49 +1186,40 @@ class WorkflowTypeView(SetupView):
             await modal.wait()
             self.parent.workflow.trigger_value = str(modal.value.value)
             if interaction.message is not None:
-                await interaction.message.edit(
-                    embed=self.parent.cog.workflow_embed(self.parent.workflow),
-                    view=self,
+                self._set_layout(
+                    self.parent.cog.workflow_container(self.parent.workflow),
+                    *self._rows,
                 )
+                await interaction.message.edit(view=self)
             return
-        await interaction.response.edit_message(
-            embed=self.parent.cog.workflow_embed(self.parent.workflow), view=self
+        self._set_layout(
+            self.parent.cog.workflow_container(self.parent.workflow),
+            *self._rows,
         )
+        await interaction.response.edit_message(view=self)
 
-    @ui.select(
-        placeholder="Condition…",
-        options=[
-            SelectOption(label=label, value=value)
-            for value, label in CONDITIONS.items()
-        ],
-    )
-    async def condition(self, interaction: Interaction, select: ui.Select) -> None:
-        self.parent.workflow.condition = select.values[0]
+    async def condition(self, interaction: Interaction) -> None:
+        self.parent.workflow.condition = self.condition_select.values[0]
         if self.parent.workflow.condition != "none":
             modal = _ReasonModal("Condition value", "Value for this condition")
             await interaction.response.send_modal(modal)
             await modal.wait()
             self.parent.workflow.condition_value = str(modal.value.value)
-            # The component interaction was answered with a modal, so it has no
-            # original response to edit. Refresh the builder message directly.
             if interaction.message is not None:
-                await interaction.message.edit(
-                    embed=self.parent.cog.workflow_embed(self.parent.workflow),
-                    view=self,
+                self._set_layout(
+                    self.parent.cog.workflow_container(self.parent.workflow),
+                    *self._rows,
                 )
+                await interaction.message.edit(view=self)
         else:
-            await interaction.response.edit_message(
-                embed=self.parent.cog.workflow_embed(self.parent.workflow), view=self
+            self._set_layout(
+                self.parent.cog.workflow_container(self.parent.workflow),
+                *self._rows,
             )
+            await interaction.response.edit_message(view=self)
 
-    @ui.select(
-        placeholder="Action…",
-        options=[
-            SelectOption(label=label, value=value) for value, label in ACTIONS.items()
-        ],
-    )
-    async def action(self, interaction: Interaction, select: ui.Select) -> None:
-        self.parent.workflow.action = select.values[0]
+    async def action(self, interaction: Interaction) -> None:
+        self.parent.workflow.action = self.action_select.values[0]
         modal = _ReasonModal(
             "Action value",
             "Message, minutes, or role ID",
@@ -1038,23 +1229,25 @@ class WorkflowTypeView(SetupView):
         await modal.wait()
         self.parent.workflow.action_value = str(modal.value.value)
         if interaction.message is not None:
-            await interaction.message.edit(
-                embed=self.parent.cog.workflow_embed(self.parent.workflow), view=self
+            self._set_layout(
+                self.parent.cog.workflow_container(self.parent.workflow),
+                *self._rows,
             )
+            await interaction.message.edit(view=self)
 
-    @ui.button(label="Name", style=ButtonStyle.secondary)
-    async def name(self, interaction: Interaction, button: ui.Button) -> None:
+    async def name(self, interaction: Interaction) -> None:
         modal = _ReasonModal("Workflow name", "Name", self.parent.workflow.name)
         await interaction.response.send_modal(modal)
         await modal.wait()
         self.parent.workflow.name = str(modal.value.value) or "My workflow"
         if interaction.message is not None:
-            await interaction.message.edit(
-                embed=self.parent.cog.workflow_embed(self.parent.workflow), view=self
+            self._set_layout(
+                self.parent.cog.workflow_container(self.parent.workflow),
+                *self._rows,
             )
+            await interaction.message.edit(view=self)
 
-    @ui.button(label="Review", style=ButtonStyle.primary)
-    async def review(self, interaction: Interaction, button: ui.Button) -> None:
+    async def review(self, interaction: Interaction) -> None:
         try:
             definition = self.parent.cog.prepare_workflow(
                 self.parent.workflow.definition()
@@ -1065,44 +1258,48 @@ class WorkflowTypeView(SetupView):
             validate_guild_references(definition, guild)
         except WorkflowValidationError as exc:
             await interaction.response.send_message(
-                embed=red_embed(description=f"{self.parent.cog.bot.no} {exc}"),
+                view=red_view(description=f"{self.parent.cog.bot.no} {exc}"),
                 ephemeral=True,
             )
             return
         preview = json.dumps(definition, indent=2)[:900]
-        embed = green_embed(title="Review workflow", timestamp=True)
-        embed.description = f"```json\n{preview}\n```"
-        await interaction.response.edit_message(
-            embed=embed, view=WorkflowReviewView(self.parent)
+        c = green_container(
+            title="Review workflow",
+            description=f"```json\n{preview}\n```",
+            timestamp=True,
         )
+        await interaction.response.edit_message(view=WorkflowReviewView(self.parent, c))
 
-    @ui.button(label="Back", style=ButtonStyle.gray)
-    async def back(self, interaction: Interaction, button: ui.Button) -> None:
-        await interaction.response.edit_message(
-            embed=self.parent.embed(), view=self.parent
-        )
+    async def back(self, interaction: Interaction) -> None:
+        await interaction.response.edit_message(view=self.parent)
 
-    @ui.button(label="Manage workflows", style=ButtonStyle.secondary, row=3)
-    async def manage(self, interaction: Interaction, button: ui.Button) -> None:
+    async def manage(self, interaction: Interaction) -> None:
         await interaction.response.defer()
         rows = await self.parent.cog.repo.list_all(self.parent.guild_id)
         await interaction.edit_original_response(
-            embed=workflow_list_embed(rows),
-            view=WorkflowManageView(self.parent, rows),
+            view=WorkflowManageView(self.parent, rows, workflow_list_container(rows)),
         )
 
 
 class ProtectionSettingsView(SetupView):
-    def __init__(self, parent: SetupHubView) -> None:
+    def __init__(
+        self, parent: SetupHubView, container: ui.Container | None = None
+    ) -> None:
         super().__init__(parent.user_id)
         self.parent = parent
-        self.add_item(_ProtectionModuleSelect(parent))
+        self.back_btn = ui.Button(label="Back", style=ButtonStyle.gray)
+        self.back_btn.callback = self.back
+        c = container or green_container(title="Protection thresholds")
+        self._set_layout(
+            c,
+            ui.ActionRow(_ProtectionModuleSelect(parent)),
+            ui.ActionRow(self.back_btn),
+        )
 
-    @ui.button(label="Back", style=ButtonStyle.gray)
-    async def back(self, interaction: Interaction, button: ui.Button) -> None:
+    async def back(self, interaction: Interaction) -> None:
+        c = await self.parent.cog.safety_container(self.parent.guild_id)
         await interaction.response.edit_message(
-            embed=await self.parent.cog.safety_embed(self.parent.guild_id),
-            view=SetupSafetyView(self.parent),
+            view=SetupSafetyView(self.parent, c),
         )
 
 
@@ -1119,33 +1316,46 @@ class _ProtectionModuleSelect(ui.Select):
         )
 
 
-def workflow_list_embed(rows: list[dict[str, Any]]) -> discord.Embed:
-    embed = green_embed(title="Manage workflows", timestamp=True)
-    embed.description = "Select a workflow below to enable or disable it."
-    embed.add_field(
-        name="Workflows",
-        value="\n".join(
-            f"`#{row['id']}` {'🟢' if row['enabled'] else '⚪'} **{row['name']}** · {row['trigger_type']}"
-            for row in rows[:20]
-        )
-        or "No workflows configured.",
-        inline=False,
+def workflow_list_container(rows: list[dict[str, Any]]) -> ui.Container:
+    return green_container(
+        title="Manage workflows",
+        description="Select a workflow below to enable or disable it.",
+        fields=[
+            (
+                "Workflows",
+                "\n".join(
+                    f"`#{row['id']}` {'🟢' if row['enabled'] else '⚪'} **{row['name']}** · {row['trigger_type']}"
+                    for row in rows[:20]
+                )
+                or "No workflows configured.",
+            )
+        ],
+        timestamp=True,
     )
-    return embed
 
 
 class WorkflowManageView(SetupView):
-    def __init__(self, parent: SetupHubView, rows: list[dict[str, Any]]) -> None:
+    def __init__(
+        self,
+        parent: SetupHubView,
+        rows: list[dict[str, Any]],
+        container: ui.Container | None = None,
+    ) -> None:
         super().__init__(parent.user_id)
         self.parent = parent
+        self.back_btn = ui.Button(label="Back", style=ButtonStyle.gray)
+        self.back_btn.callback = self.back
+        ui_rows: list[ui.Item[Any]] = []
         if rows:
-            self.add_item(_WorkflowSelect(parent, rows))
+            ui_rows.append(ui.ActionRow(_WorkflowSelect(parent, rows)))
+        ui_rows.append(ui.ActionRow(self.back_btn))
+        c = container or workflow_list_container(rows)
+        self._set_layout(c, *ui_rows)
 
-    @ui.button(label="Back", style=ButtonStyle.gray)
-    async def back(self, interaction: Interaction, button: ui.Button) -> None:
+    async def back(self, interaction: Interaction) -> None:
+        c = self.parent.cog.workflow_container(self.parent.workflow)
         await interaction.response.edit_message(
-            embed=self.parent.cog.workflow_embed(self.parent.workflow),
-            view=WorkflowTypeView(self.parent),
+            view=WorkflowTypeView(self.parent, c),
         )
 
 
@@ -1174,21 +1384,30 @@ class _WorkflowSelect(ui.Select):
             )
             await self.hub.cog.invalidate_workflows(self.hub.guild_id)
         except WorkflowValidationError as exc:
-            return await interaction.followup.send(str(exc), ephemeral=True)
+            return await interaction.followup.send(
+                view=red_view(description=f"{self.hub.cog.bot.no} {exc}"),
+                ephemeral=True,
+            )
         rows = await self.hub.cog.repo.list_all(self.hub.guild_id)
         await interaction.edit_original_response(
-            embed=workflow_list_embed(rows),
-            view=WorkflowManageView(self.hub, rows),
+            view=WorkflowManageView(self.hub, rows, workflow_list_container(rows)),
         )
 
 
 class WorkflowReviewView(SetupView):
-    def __init__(self, parent: SetupHubView) -> None:
+    def __init__(
+        self, parent: SetupHubView, container: ui.Container | None = None
+    ) -> None:
         super().__init__(parent.user_id)
         self.parent = parent
+        self.enable_btn = ui.Button(label="Enable", style=ButtonStyle.success)
+        self.enable_btn.callback = self.enable
+        self.back_btn = ui.Button(label="Back", style=ButtonStyle.gray)
+        self.back_btn.callback = self.back
+        c = container or green_container(title="Review workflow")
+        self._set_layout(c, ui.ActionRow(self.enable_btn, self.back_btn))
 
-    @ui.button(label="Enable", style=ButtonStyle.success)
-    async def enable(self, interaction: Interaction, button: ui.Button) -> None:
+    async def enable(self, interaction: Interaction) -> None:
         await interaction.response.defer(ephemeral=True)
         try:
             definition = self.parent.cog.prepare_workflow(
@@ -1208,22 +1427,19 @@ class WorkflowReviewView(SetupView):
             await self.parent.cog.invalidate_workflows(self.parent.guild_id)
         except WorkflowValidationError as exc:
             await interaction.followup.send(
-                embed=red_embed(description=f"{self.parent.cog.bot.no} {exc}"),
+                view=red_view(description=f"{self.parent.cog.bot.no} {exc}"),
                 ephemeral=True,
             )
             return
         await interaction.followup.send(
-            embed=green_embed(
-                description=f"{self.parent.cog.bot.yes} Workflow enabled."
-            ),
+            view=green_view(description=f"{self.parent.cog.bot.yes} Workflow enabled."),
             ephemeral=True,
         )
 
-    @ui.button(label="Back", style=ButtonStyle.gray)
-    async def back(self, interaction: Interaction, button: ui.Button) -> None:
+    async def back(self, interaction: Interaction) -> None:
+        c = self.parent.cog.workflow_container(self.parent.workflow)
         await interaction.response.edit_message(
-            embed=self.parent.cog.workflow_embed(self.parent.workflow),
-            view=WorkflowTypeView(self.parent),
+            view=WorkflowTypeView(self.parent, c),
         )
 
 
@@ -1246,10 +1462,12 @@ class _LogChannelSelect(ui.ChannelSelect):
         clear = getattr(guild_logs, "clear_config_cache", None)
         if callable(clear):
             clear(self.hub.guild_id)
-        await interaction.edit_original_response(
-            embed=await self.hub.cog.channels_embed(self.hub.guild_id),
-            view=self.view,
+        c = await self.hub.cog.channels_container(self.hub.guild_id)
+        view = cast(SetupView, self.view)
+        view._set_layout(
+            c, *[item for item in view.children if not isinstance(item, ui.Container)]
         )
+        await interaction.edit_original_response(view=view)
 
 
 class _LogModuleSelect(ui.Select):
@@ -1282,31 +1500,43 @@ class _LogModuleSelect(ui.Select):
             self.hub.guild_id
         ) < minimum_tier(Feature.LOGGING_ADVANCED):
             return await interaction.followup.send(
-                f"Advanced event logs require Plus. {UPGRADE_URL}", ephemeral=True
+                view=orange_view(
+                    description=f"{self.hub.cog.bot.no} Advanced event logs require Plus. {UPGRADE_URL}"
+                ),
+                ephemeral=True,
             )
         await self.hub.cog.logs.set_modules(self.hub.guild_id, selected)
         guild_logs = self.hub.cog.bot.get_cog("GuildLogs")
         clear = getattr(guild_logs, "clear_config_cache", None)
         if callable(clear):
             clear(self.hub.guild_id)
+        c = await self.hub.cog.channels_container(self.hub.guild_id)
         await interaction.edit_original_response(
-            embed=await self.hub.cog.channels_embed(self.hub.guild_id),
-            view=SetupChannelsView(self.hub, selected),
+            view=SetupChannelsView(self.hub, selected, c),
         )
 
 
 class SetupChannelsView(SetupView):
-    def __init__(self, parent: SetupHubView, selected: list[str] | None = None) -> None:
+    def __init__(
+        self,
+        parent: SetupHubView,
+        selected: list[str] | None = None,
+        container: ui.Container | None = None,
+    ) -> None:
         super().__init__(parent.user_id)
         self.parent = parent
-        self.add_item(_LogChannelSelect(parent))
-        self.add_item(_LogModuleSelect(parent, selected or ["all"]))
-
-    @ui.button(label="Back", style=ButtonStyle.gray)
-    async def back(self, interaction: Interaction, button: ui.Button) -> None:
-        await interaction.response.edit_message(
-            embed=self.parent.embed(), view=self.parent
+        self.back_btn = ui.Button(label="Back", style=ButtonStyle.gray)
+        self.back_btn.callback = self.back
+        c = container or green_container(title="Channel Configuration")
+        self._set_layout(
+            c,
+            ui.ActionRow(_LogChannelSelect(parent)),
+            ui.ActionRow(_LogModuleSelect(parent, selected or ["all"])),
+            ui.ActionRow(self.back_btn),
         )
+
+    async def back(self, interaction: Interaction) -> None:
+        await interaction.response.edit_message(view=self.parent)
 
 
 class SetupCategorySelect(ui.Select):
@@ -1353,33 +1583,49 @@ class SetupCategorySelect(ui.Select):
         await interaction.response.defer()
         value = self.values[0]
         if value == "safety":
-            embed = await self.cog.safety_embed(self.guild_id)
+            c = await self.cog.safety_container(self.guild_id)
         elif value == "workflows":
-            embed = await self.cog.workflow_status_embed(self.guild_id)
+            c = await self.cog.workflow_status_container(self.guild_id)
         elif value == "logging":
-            embed = await self.cog.channels_embed(self.guild_id)
+            c = await self.cog.channels_container(self.guild_id)
         elif value == "tickets":
-            embed = await self.cog.tickets_embed(self.guild_id)
+            c = await self.cog.tickets_container(self.guild_id)
         elif value == "moderation":
-            embed = await self.cog.moderation_embed(self.guild_id)
+            c = await self.cog.moderation_container(self.guild_id)
         else:
-            embed = self.cog.server_embed(self.cog.bot.get_guild(self.guild_id))
-        await interaction.edit_original_response(embed=embed, view=self.view)
+            c = self.cog.server_container(self.cog.bot.get_guild(self.guild_id))
+        view = cast(SetupView, self.view)
+        view._set_layout(
+            c, *[item for item in view.children if not isinstance(item, ui.Container)]
+        )
+        await interaction.edit_original_response(view=view)
 
 
 class ViewSetupView(SetupView):
-    def __init__(self, cog: Setup, guild_id: int, user_id: int) -> None:
+    def __init__(
+        self,
+        cog: Setup,
+        guild_id: int,
+        user_id: int,
+        container: ui.Container | None = None,
+    ) -> None:
         super().__init__(user_id)
         self.cog = cog
         self.guild_id = guild_id
-        self.add_item(SetupCategorySelect(cog, guild_id))
+        self.refresh_btn = ui.Button(label="Refresh", style=ButtonStyle.secondary)
+        self.refresh_btn.callback = self.refresh
+        self._rows = [
+            ui.ActionRow(SetupCategorySelect(cog, guild_id)),
+            ui.ActionRow(self.refresh_btn),
+        ]
+        c = container or green_container(title="Lucent Configuration")
+        self._set_layout(c, *self._rows)
 
-    @ui.button(label="Refresh", style=ButtonStyle.secondary)
-    async def refresh(self, interaction: Interaction, button: ui.Button) -> None:
+    async def refresh(self, interaction: Interaction) -> None:
         await interaction.response.defer()
-        await interaction.edit_original_response(
-            embed=await self.cog.overview_embed(self.guild_id), view=self
-        )
+        c = await self.cog.overview_container(self.guild_id)
+        self._set_layout(c, *self._rows)
+        await interaction.edit_original_response(view=self)
 
 
 class Setup(Cog, emoji=1497265275777716264):
@@ -1456,171 +1702,174 @@ class Setup(Cog, emoji=1497265275777716264):
             if inspect.isawaitable(res):
                 await res
 
-    async def safety_embed(self, guild_id: int) -> discord.Embed:
+    async def safety_container(self, guild_id: int) -> ui.Container:
         automod = await self.protection.automod(guild_id)
         antialt = await self.protection.antialt(guild_id)
         tier = await self.tier(guild_id)
         enabled = [
             name for name in ALL_MODULES if (automod.get(name) or {}).get("enabled")
         ]
-        em = green_embed(title="Safety Configuration", timestamp=True)
-        em.description = f"**Plan:** {plan(tier).name}{_upgrade_hint(tier)}"
-        em.add_field(
-            name="AutoMod",
-            value=f"Status: `{'enabled' if automod.get('enabled') else 'disabled'}`\n"
-            f"Modules: `{', '.join(enabled) or 'none'}`",
-            inline=False,
-        )
-        em.add_field(
-            name="Anti-Alt",
-            value=f"Status: `{'enabled' if antialt.get('enabled') else 'disabled'}`\n"
-            f"Level: `{antialt.get('level', 1)}` · minimum account age: `{antialt.get('min_age', 7)} days`",
-            inline=False,
-        )
         thresholds = automod.get("thresholds") or []
-        em.add_field(
-            name="Warn thresholds",
-            value=_usage(
-                Limit.AUTOMOD_THRESHOLDS,
-                tier,
-                len(thresholds) if isinstance(thresholds, list) else 0,
-            ),
-            inline=True,
+        return green_container(
+            title="Safety Configuration",
+            description=f"**Plan:** {plan(tier).name}{_upgrade_hint(tier)}",
+            fields=[
+                (
+                    "AutoMod",
+                    f"Status: `{'enabled' if automod.get('enabled') else 'disabled'}`\n"
+                    f"Modules: `{', '.join(enabled) or 'none'}`",
+                ),
+                (
+                    "Anti-Alt",
+                    f"Status: `{'enabled' if antialt.get('enabled') else 'disabled'}`\n"
+                    f"Level: `{antialt.get('level', 1)}` · minimum account age: `{antialt.get('min_age', 7)} days`",
+                ),
+                (
+                    "Warn thresholds",
+                    _usage(
+                        Limit.AUTOMOD_THRESHOLDS,
+                        tier,
+                        len(thresholds) if isinstance(thresholds, list) else 0,
+                    ),
+                ),
+            ],
+            timestamp=True,
         )
-        return em
 
-    def workflow_embed(self, workflow: WorkflowBuilder) -> discord.Embed:
-        em = green_embed(title="Workflow Builder", timestamp=True)
-        em.description = "Build a simple workflow, then review and enable it."
-        em.add_field(name="Name", value=workflow.name, inline=True)
-        em.add_field(name="Trigger", value=TRIGGERS[workflow.trigger], inline=True)
-        em.add_field(
-            name="Condition", value=CONDITIONS[workflow.condition], inline=True
-        )
+    def workflow_container(self, workflow: WorkflowBuilder) -> ui.Container:
         action = ACTIONS[workflow.action]
         if workflow.action_value:
             action += f"\n`{workflow.action_value}`"
-        em.add_field(name="Action", value=action, inline=False)
-        return em
+        return green_container(
+            title="Workflow Builder",
+            description="Build a simple workflow, then review and enable it.",
+            fields=[
+                ("Name", workflow.name),
+                ("Trigger", TRIGGERS[workflow.trigger]),
+                ("Condition", CONDITIONS[workflow.condition]),
+                ("Action", action),
+            ],
+            timestamp=True,
+        )
 
-    async def workflow_status_embed(self, guild_id: int) -> discord.Embed:
+    async def workflow_status_container(self, guild_id: int) -> ui.Container:
         tier = await self.tier(guild_id)
         rows = await self.repo.list_all(guild_id)
         counts = await self.usage_counts(guild_id)
-        em = green_embed(title="Workflow Configuration", timestamp=True)
-        em.description = f"**Plan:** {plan(tier).name}{_upgrade_hint(tier)}"
-        em.add_field(name="Tier", value=plan(tier).name, inline=True)
-        em.add_field(name="Workflows", value=str(len(rows)), inline=True)
-        em.add_field(
-            name="Active workflows",
-            value=_usage(
-                Limit.WORKFLOWS_ACTIVE,
-                tier,
-                counts.get(Limit.WORKFLOWS_ACTIVE, 0),
-            ),
-            inline=True,
+        return green_container(
+            title="Workflow Configuration",
+            description=f"**Plan:** {plan(tier).name}{_upgrade_hint(tier)}",
+            fields=[
+                ("Tier", plan(tier).name),
+                ("Workflows", str(len(rows))),
+                (
+                    "Active workflows",
+                    _usage(
+                        Limit.WORKFLOWS_ACTIVE,
+                        tier,
+                        counts.get(Limit.WORKFLOWS_ACTIVE, 0),
+                    ),
+                ),
+                ("Actions per workflow", _cap(Limit.WORKFLOWS_ACTIONS, tier)),
+                ("Message content", "supported"),
+                (
+                    "Advanced setup",
+                    "Use `@Lucent workflow list` and related mention commands.",
+                ),
+            ],
+            timestamp=True,
         )
-        em.add_field(
-            name="Actions per workflow",
-            value=_cap(Limit.WORKFLOWS_ACTIONS, tier),
-            inline=True,
-        )
-        em.add_field(name="Message content", value="supported", inline=True)
-        em.add_field(
-            name="Advanced setup",
-            value="Use `@Lucent workflow list` and related mention commands.",
-            inline=False,
-        )
-        return em
 
-    async def channels_embed(self, guild_id: int) -> discord.Embed:
+    async def channels_container(self, guild_id: int) -> ui.Container:
         config = await self.logs.get(guild_id)
         channel_id = config.get("log_channel_id")
         channel = self.bot.get_channel(channel_id) if channel_id else None
-        em = green_embed(title="Channel Configuration", timestamp=True)
-        em.add_field(
-            name="Log channel",
-            value=getattr(channel, "mention", None)
-            or (f"`{channel_id}`" if channel_id else "not set"),
+        return green_container(
+            title="Channel Configuration",
+            fields=[
+                (
+                    "Log channel",
+                    getattr(channel, "mention", None)
+                    or (f"`{channel_id}`" if channel_id else "not set"),
+                ),
+                (
+                    "Log modules",
+                    ", ".join(config.get("log_modules") or []) or "none",
+                ),
+            ],
+            timestamp=True,
         )
-        em.add_field(
-            name="Log modules",
-            value=", ".join(config.get("log_modules") or []) or "none",
-        )
-        return em
 
-    async def tickets_embed(self, guild_id: int) -> discord.Embed:
+    async def tickets_container(self, guild_id: int) -> ui.Container:
         panels = await self.tickets.list_panels(guild_id)
-        em = green_embed(title="Ticket Configuration", timestamp=True)
-        em.add_field(name="Panels", value=str(len(panels)), inline=True)
-        em.add_field(
-            name="Current panels",
-            value="\n".join(
-                f"`{row['name']}` · {'enabled' if row['enabled'] else 'disabled'} · staff role <@&{row['support_role_id']}>"
-                if row.get("support_role_id")
-                else f"`{row['name']}` · {'enabled' if row['enabled'] else 'disabled'}"
-                for row in panels
-            )[:1000]
-            or "None configured",
-            inline=False,
+        return green_container(
+            title="Ticket Configuration",
+            fields=[
+                ("Panels", str(len(panels))),
+                (
+                    "Current panels",
+                    "\n".join(
+                        f"`{row['name']}` · {'enabled' if row['enabled'] else 'disabled'} · staff role <@&{row['support_role_id']}>"
+                        if row.get("support_role_id")
+                        else f"`{row['name']}` · {'enabled' if row['enabled'] else 'disabled'}"
+                        for row in panels
+                    )[:1000]
+                    or "None configured",
+                ),
+                (
+                    "Manage panels",
+                    "Use **Create panel** to select the channel and optional staff role. Existing panels can be listed/deleted with `@Lucent tpanels` and `@Lucent tdelete`.",
+                ),
+            ],
+            timestamp=True,
         )
-        em.add_field(
-            name="Manage panels",
-            value="Use **Create panel** to select the channel and optional staff role. Existing panels can be listed/deleted with `@Lucent tpanels` and `@Lucent tdelete`.",
-            inline=False,
-        )
-        return em
 
-    async def moderation_embed(self, guild_id: int) -> discord.Embed:
+    async def moderation_container(self, guild_id: int) -> ui.Container:
         config = await self.protection.automod(guild_id)
         thresholds = config.get("thresholds") or []
-        em = green_embed(title="Moderation Configuration", timestamp=True)
-        em.add_field(
-            name="AutoMod warning thresholds", value=str(len(thresholds)), inline=True
+        return green_container(
+            title="Moderation Configuration",
+            fields=[
+                ("AutoMod warning thresholds", str(len(thresholds))),
+                ("Warn decay", f"{config.get('warn_decay_days', 0)} days"),
+                (
+                    "Core moderation",
+                    "Warnings and cases are enabled. Advanced threshold actions and warn decay are managed in the Automation section / mention commands.",
+                ),
+                (
+                    "Configure thresholds",
+                    "`@Lucent automod thresholds` · `@Lucent automod decay <days>` (Pro)",
+                ),
+            ],
+            timestamp=True,
         )
-        em.add_field(
-            name="Warn decay",
-            value=f"{config.get('warn_decay_days', 0)} days",
-            inline=True,
-        )
-        em.add_field(
-            name="Core moderation",
-            value="Warnings and cases are enabled. Advanced threshold actions and warn decay are managed in the Automation section / mention commands.",
-            inline=False,
-        )
-        em.add_field(
-            name="Configure thresholds",
-            value="`@Lucent automod thresholds` · `@Lucent automod decay <days>` (Pro)",
-            inline=False,
-        )
-        return em
 
     @staticmethod
-    def server_embed(guild: discord.Guild | None) -> discord.Embed:
-        em = green_embed(title="Server Configuration", timestamp=True)
+    def server_container(guild: discord.Guild | None) -> ui.Container:
         if guild is None:
-            em.description = "This section is available in a server."
-            return em
-        em.add_field(
-            name="Verification level",
-            value=str(guild.verification_level).title(),
-            inline=True,
+            return green_container(
+                title="Server Configuration",
+                description="This section is available in a server.",
+                timestamp=True,
+            )
+        return green_container(
+            title="Server Configuration",
+            fields=[
+                ("Verification level", str(guild.verification_level).title()),
+                (
+                    "System channel",
+                    guild.system_channel.mention if guild.system_channel else "not set",
+                ),
+                ("Server", f"{guild.name} · `{guild.id}`"),
+                (
+                    "Lucent defaults",
+                    "Logging and protection settings are managed in their sections. Raid lockdown restores the prior verification level automatically.",
+                ),
+            ],
+            timestamp=True,
         )
-        em.add_field(
-            name="System channel",
-            value=guild.system_channel.mention if guild.system_channel else "not set",
-            inline=True,
-        )
-        em.add_field(name="Server", value=f"{guild.name} · `{guild.id}`", inline=False)
-        em.add_field(
-            name="Lucent defaults",
-            value="Logging and protection settings are managed in their sections. Raid lockdown restores the prior verification level automatically.",
-            inline=False,
-        )
-        return em
 
-    async def overview_embed(self, guild_id: int) -> discord.Embed:
-        em = green_embed(title="Lucent Configuration", timestamp=True)
+    async def overview_container(self, guild_id: int) -> ui.Container:
         automod = await self.protection.automod(guild_id)
         antialt = await self.protection.antialt(guild_id)
         rows = await self.repo.list_all(guild_id)
@@ -1628,7 +1877,7 @@ class Setup(Cog, emoji=1497265275777716264):
         logs = await self.logs.get(guild_id)
         tier = await self.tier(guild_id)
         counts = await self.usage_counts(guild_id)
-        enabled_modules = [
+        enabled_mods = [
             module.replace("_", " ")
             for module in ALL_MODULES
             if (automod.get(module) or {}).get("enabled")
@@ -1640,52 +1889,46 @@ class Setup(Cog, emoji=1497265275777716264):
             else None
         )
         active_workflows = sum(bool(row.get("enabled")) for row in rows)
-        em.description = "Pick a configuration area from the menu below."
-        em.add_field(name="Plan", value=_plan_line(tier), inline=False)
-        em.add_field(
-            name="Safety",
-            value=f"AutoMod: `{'on' if automod.get('enabled') else 'off'}`\n"
-            f"Modules: `{', '.join(enabled_modules) or 'none'}`\n"
-            f"Anti-Alt: `{'on' if antialt.get('enabled') else 'off'}` · age `{antialt.get('min_age', 7)}d`\n"
-            f"Join-rate: `{'on' if (automod.get('join_rate') or {}).get('enabled') else 'off'}`",
-            inline=True,
-        )
-        em.add_field(
-            name="Workflows",
-            value=f"{active_workflows} active / {len(rows)} total",
-            inline=True,
-        )
-        em.add_field(
-            name="Ticket panels",
-            value="\n".join(
-                f"`{row['name']}` · {'enabled' if row['enabled'] else 'disabled'}"
-                for row in panels[:5]
-            )
-            or "None configured",
-            inline=True,
-        )
         channel_value = getattr(log_channel, "mention", None) or (
             f"`{logs['log_channel_id']}`" if logs.get("log_channel_id") else "not set"
         )
-        em.add_field(
-            name="Logging",
-            value=f"Channel: {channel_value}\nEvents: `{', '.join(logs.get('log_modules') or []) or 'none'}`",
-            inline=True,
+        return green_container(
+            title="Lucent Configuration",
+            description="Pick a configuration area from the menu below.",
+            fields=[
+                ("Plan", _plan_line(tier)),
+                (
+                    "Safety",
+                    f"AutoMod: `{'on' if automod.get('enabled') else 'off'}`\n"
+                    f"Modules: `{', '.join(enabled_mods) or 'none'}`\n"
+                    f"Anti-Alt: `{'on' if antialt.get('enabled') else 'off'}` · age `{antialt.get('min_age', 7)}d`\n"
+                    f"Join-rate: `{'on' if (automod.get('join_rate') or {}).get('enabled') else 'off'}`",
+                ),
+                ("Workflows", f"{active_workflows} active / {len(rows)} total"),
+                (
+                    "Ticket panels",
+                    "\n".join(
+                        f"`{row['name']}` · {'enabled' if row['enabled'] else 'disabled'}"
+                        for row in panels[:5]
+                    )
+                    or "None configured",
+                ),
+                (
+                    "Logging",
+                    f"Channel: {channel_value}\nEvents: `{', '.join(logs.get('log_modules') or []) or 'none'}`",
+                ),
+                (
+                    "Moderation defaults",
+                    f"Warn thresholds: `{len(automod.get('thresholds') or [])}`\nWarn decay: `{automod.get('warn_decay_days', 0)} days`",
+                ),
+                (
+                    "Workflow limits",
+                    f"{_usage(Limit.WORKFLOWS_ACTIVE, tier, active_workflows)} active · {_cap(Limit.WORKFLOWS_ACTIONS, tier)} actions/workflow",
+                ),
+                ("Usage & limits", _usage_lines(tier, counts)),
+            ],
+            timestamp=True,
         )
-        em.add_field(
-            name="Moderation defaults",
-            value=f"Warn thresholds: `{len(automod.get('thresholds') or [])}`\nWarn decay: `{automod.get('warn_decay_days', 0)} days`",
-            inline=True,
-        )
-        em.add_field(
-            name="Workflow limits",
-            value=f"{_usage(Limit.WORKFLOWS_ACTIVE, tier, active_workflows)} active · {_cap(Limit.WORKFLOWS_ACTIONS, tier)} actions/workflow",
-            inline=True,
-        )
-        em.add_field(
-            name="Usage & limits", value=_usage_lines(tier, counts), inline=False
-        )
-        return em
 
     @app_commands.command(name="setup", description="Open the interactive setup hub")
     @app_commands.guild_only()
@@ -1696,16 +1939,15 @@ class Setup(Cog, emoji=1497265275777716264):
         perms = getattr(interaction.user, "guild_permissions", None)
         if perms is None or not perms.manage_guild:
             await interaction.response.send_message(
-                embed=red_embed(description="You need Manage Server to use /setup."),
+                view=red_view(
+                    description=f"{self.bot.no} You need Manage Server to use /setup."
+                ),
             )
             return
         await interaction.response.defer()
         tier = await self.tier(interaction.guild.id)
         view = SetupHubView(self, interaction.guild.id, interaction.user.id, tier)
-        await interaction.followup.send(
-            embed=view.embed(),
-            view=view,
-        )
+        await interaction.followup.send(view=view)
 
     @app_commands.command(
         name="view_setup", description="Review this server's configuration"
@@ -1718,15 +1960,15 @@ class Setup(Cog, emoji=1497265275777716264):
         perms = getattr(interaction.user, "guild_permissions", None)
         if perms is None or not perms.manage_guild:
             await interaction.response.send_message(
-                embed=red_embed(
-                    description="You need Manage Server to use /view_setup."
+                view=red_view(
+                    description=f"{self.bot.no} You need Manage Server to use /view_setup."
                 ),
             )
             return
         await interaction.response.defer()
+        c = await self.overview_container(interaction.guild.id)
         await interaction.followup.send(
-            embed=await self.overview_embed(interaction.guild.id),
-            view=ViewSetupView(self, interaction.guild.id, interaction.user.id),
+            view=ViewSetupView(self, interaction.guild.id, interaction.user.id, c),
         )
 
     @commands.command(name="setup", hidden=True)
@@ -1737,7 +1979,7 @@ class Setup(Cog, emoji=1497265275777716264):
         assert ctx.guild is not None
         tier = await self.tier(ctx.guild.id)
         view = SetupHubView(self, ctx.guild.id, ctx.author.id, tier)
-        await ctx.send(embed=view.embed(), view=view)
+        await ctx.send(view=view)
 
     @commands.command(name="view_setup", hidden=True)
     @commands.guild_only()
@@ -1745,9 +1987,9 @@ class Setup(Cog, emoji=1497265275777716264):
     async def view_setup_prefix(self, ctx: Context) -> None:
         """Review the current server configuration."""
         assert ctx.guild is not None
+        c = await self.overview_container(ctx.guild.id)
         await ctx.send(
-            embed=await self.overview_embed(ctx.guild.id),
-            view=ViewSetupView(self, ctx.guild.id, ctx.author.id),
+            view=ViewSetupView(self, ctx.guild.id, ctx.author.id, c),
         )
 
 

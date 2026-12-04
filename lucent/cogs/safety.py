@@ -37,8 +37,15 @@ from services.protection import (
     enabled_modules,
 )
 from utils.config import UPGRADE_URL
+from utils.container import (
+    container_view,
+    green_view,
+    make_container,
+    normal_view,
+    orange_view,
+    red_view,
+)
 from utils.custom_checks import premium
-from utils.embed import ctx_embed, green_embed, orange_embed, red_embed
 
 LEVELS = ANTIALT_LEVELS
 
@@ -82,7 +89,10 @@ class SetupModal(discord.ui.Modal, title="Anti-Alt Setup"):
                     raise ValueError
             except ValueError:
                 await interaction.response.send_message(
-                    "Account age must be a positive integer.", ephemeral=True
+                    view=red_view(
+                        description=f"{self._view.ctx.bot.no} Account age must be a positive integer."
+                    ),
+                    ephemeral=True,
                 )
                 return
 
@@ -91,49 +101,72 @@ class SetupModal(discord.ui.Modal, title="Anti-Alt Setup"):
         except Exception:
             if not interaction.response.is_done():
                 await interaction.response.send_message(
-                    "An unexpected error occurred while setting the minimum account age.",
+                    view=red_view(
+                        description=f"{self._view.ctx.bot.no} An unexpected error occurred while setting the minimum account age."
+                    ),
                     ephemeral=True,
                 )
 
 
-class RoleChoiceView(discord.ui.View):
+class RoleChoiceView(discord.ui.LayoutView):
     """Step 3: let the admin pick an existing role or create one."""
 
-    def __init__(self, ctx: Context):
+    def __init__(self, ctx: Context, container: discord.ui.Container):
         super().__init__(timeout=60)
         self.ctx = ctx
         self.role: discord.Role | None = None
         self.create_new = False
         self.cancelled = False
-        self.add_item(RoleSelect())
+
+        self.auto_create_btn = discord.ui.Button(
+            label="➕ Create 'Restricted' role", style=discord.ButtonStyle.primary
+        )
+        self.auto_create_btn.callback = self._auto_create
+
+        self.cancel_btn = discord.ui.Button(
+            label="Cancel", style=discord.ButtonStyle.danger
+        )
+        self.cancel_btn.callback = self._cancel
+
+        self.confirm_btn = discord.ui.Button(
+            label="✅ Confirm selected role", style=discord.ButtonStyle.success
+        )
+        self.confirm_btn.callback = self._confirm
+
+        self.add_item(container)
+        self.add_item(discord.ui.ActionRow(RoleSelect()))
+        self.add_item(
+            discord.ui.ActionRow(
+                self.auto_create_btn, self.cancel_btn, self.confirm_btn
+            )
+        )
 
     async def interaction_check(self, interaction: discord.Interaction) -> bool:
         if interaction.user.id != self.ctx.author.id:
-            await interaction.response.send_message("Not your menu.", ephemeral=True)
+            await interaction.response.send_message(
+                view=red_view(description=f"{self.ctx.bot.no} Not your menu."),
+                ephemeral=True,
+            )
             return False
         return True
 
-    @discord.ui.button(
-        label="➕ Create 'Restricted' role", style=discord.ButtonStyle.primary, row=1
-    )
-    async def auto_create(self, interaction: discord.Interaction, _: discord.ui.Button):
+    async def _auto_create(self, interaction: discord.Interaction):
         self.create_new = True
         self.stop()
         await interaction.response.defer()
 
-    @discord.ui.button(label="Cancel", style=discord.ButtonStyle.danger, row=1)
-    async def cancel(self, interaction: discord.Interaction, _: discord.ui.Button):
+    async def _cancel(self, interaction: discord.Interaction):
         self.cancelled = True
         self.stop()
         await interaction.response.defer()
 
-    @discord.ui.button(
-        label="✅ Confirm selected role", style=discord.ButtonStyle.success, row=1
-    )
-    async def confirm(self, interaction: discord.Interaction, _: discord.ui.Button):
+    async def _confirm(self, interaction: discord.Interaction):
         if not self.role:
             return await interaction.response.send_message(
-                "Please select a role first.", ephemeral=True
+                view=red_view(
+                    description=f"{self.ctx.bot.no} Please select a role first."
+                ),
+                ephemeral=True,
             )
         self.stop()
         await interaction.response.defer()
@@ -148,98 +181,117 @@ class RoleSelect(discord.ui.RoleSelect):
         await interaction.response.defer()
 
 
-class SetupWizardView(discord.ui.View):
+class SetupWizardView(discord.ui.LayoutView):
     """Step 1+2: level + min age."""
 
-    def __init__(self, ctx: Context):
+    def __init__(self, ctx: Context, container: discord.ui.Container):
         super().__init__(timeout=120)
         self.ctx = ctx
         self.level = 0
         self.min_age = 7
-        self.add_item(LevelSelect())
+
+        self.set_age_btn = discord.ui.Button(
+            label="Set min account age →", style=discord.ButtonStyle.primary
+        )
+        self.set_age_btn.callback = self._set_age
+
+        self.proceed_btn = discord.ui.Button(
+            label="✅ Continue", style=discord.ButtonStyle.success
+        )
+        self.proceed_btn.callback = self._proceed
+
+        self.cancel_btn = discord.ui.Button(
+            label="Cancel", style=discord.ButtonStyle.danger
+        )
+        self.cancel_btn.callback = self._cancel
+
+        self.add_item(container)
+        self.add_item(discord.ui.ActionRow(LevelSelect()))
+        self.add_item(
+            discord.ui.ActionRow(self.set_age_btn, self.proceed_btn, self.cancel_btn)
+        )
 
     async def interaction_check(self, interaction: discord.Interaction) -> bool:
         if interaction.user.id != self.ctx.author.id:
-            await interaction.response.send_message("Not your menu.", ephemeral=True)
+            await interaction.response.send_message(
+                view=red_view(description=f"{self.ctx.bot.no} Not your menu."),
+                ephemeral=True,
+            )
             return False
         return True
 
-    @discord.ui.button(
-        label="Set min account age →", style=discord.ButtonStyle.primary, row=1
-    )
-    async def set_age(self, interaction: discord.Interaction, _: discord.ui.Button):
+    async def _set_age(self, interaction: discord.Interaction):
         if self.level == 0:
             return await interaction.response.send_message(
-                "Pick a protection level first.", ephemeral=True
+                view=red_view(
+                    description=f"{self.ctx.bot.no} Pick a protection level first."
+                ),
+                ephemeral=True,
             )
         await interaction.response.send_modal(SetupModal(self))
 
-    @discord.ui.button(label="✅ Continue", style=discord.ButtonStyle.success, row=1)
-    async def proceed(self, interaction: discord.Interaction, _: discord.ui.Button):
+    async def _proceed(self, interaction: discord.Interaction):
         if self.level == 0:
             return await interaction.response.send_message(
-                "Pick a protection level first.", ephemeral=True
+                view=red_view(
+                    description=f"{self.ctx.bot.no} Pick a protection level first."
+                ),
+                ephemeral=True,
             )
         self.stop()
         await interaction.response.defer()
 
-    @discord.ui.button(label="Cancel", style=discord.ButtonStyle.danger, row=1)
-    async def cancel(self, interaction: discord.Interaction, _: discord.ui.Button):
+    async def _cancel(self, interaction: discord.Interaction):
         self.level = -1
         self.stop()
         await interaction.response.defer()
 
 
-def _build_antialt_status_embed(
-    em: discord.Embed,
+def _build_antialt_status_container(
     guild: discord.Guild,
     data: dict | None,
     bot_yes: str,
     bot_no: str,
-) -> discord.Embed:
+) -> discord.ui.Container:
     enabled = data["enabled"] if data else False
     icon = bot_yes if enabled else bot_no
 
-    em.title = "<:raidreport:1268857575919714376>  Anti-Alt Configuration"
-    em.description = (
-        f"**Status:** {icon} {'Enabled' if enabled else 'Disabled'}\n"
-        f"**Server:** {guild.name}"
-    )
-
+    fields: list[tuple[str, str]] = []
     if data:
         lvl_num = data.get("level", 0) or 0
         lvl_info = LEVELS.get(lvl_num, (None, "Not set", ""))
         role_id = data.get("restricted_role")
         role_str = f"<@&{role_id}>" if role_id else "`Not set`"
-
-        em.add_field(
-            name="Protection Level",
-            value=f"{lvl_info[0] or '❓'} Level {lvl_num} — {lvl_info[1]}",
-            inline=True,
+        fields.append(
+            (
+                "Protection Level",
+                f"{lvl_info[0] or '❓'} Level {lvl_num} — {lvl_info[1]}",
+            )
         )
-        em.add_field(
-            name="Min Account Age",
-            value=f"`{data.get('min_age') or 7}` days",
-            inline=True,
-        )
-        em.add_field(name="Restricted Role", value=role_str, inline=True)
+        fields.append(("Min Account Age", f"`{data.get('min_age') or 7}` days"))
+        fields.append(("Restricted Role", role_str))
     else:
-        em.add_field(
-            name="Not configured",
-            value="Run `@Lucent antialt enable` to set up.",
-            inline=False,
-        )
+        fields.append(("Not configured", "Run `@Lucent antialt enable` to set up."))
 
-    em.add_field(
-        name="Levels",
-        value="\n".join(
-            f"{emoji} **Level {n}** — {name}: {desc}"
-            for n, (emoji, name, desc) in LEVELS.items()
-        ),
-        inline=False,
+    fields.append(
+        (
+            "Levels",
+            "\n".join(
+                f"{emoji} **Level {n}** — {name}: {desc}"
+                for n, (emoji, name, desc) in LEVELS.items()
+            ),
+        )
     )
-    em.set_thumbnail(url=guild.icon.url if guild.icon else None)
-    return em
+    return make_container(
+        title="<:raidreport:1268857575919714376>  Anti-Alt Configuration",
+        description=(
+            f"**Status:** {icon} {'Enabled' if enabled else 'Disabled'}\n"
+            f"**Server:** {guild.name}"
+        ),
+        fields=fields,
+        thumbnail_url=guild.icon.url if guild.icon else None,
+        timestamp=True,
+    )
 
 
 class AntiAlts(Cog, emoji=1268851128548724756):
@@ -273,10 +325,11 @@ class AntiAlts(Cog, emoji=1268851128548724756):
             return
 
         data = await self._get_data(ctx.guild.id)
-        em = await ctx_embed(ctx, timestamp=True)
         await ctx.send(
-            embed=_build_antialt_status_embed(
-                em, ctx.guild, data, self.bot.yes, self.bot.no
+            view=container_view(
+                _build_antialt_status_container(
+                    ctx.guild, data, self.bot.yes, self.bot.no
+                )
             )
         )
 
@@ -295,60 +348,53 @@ class AntiAlts(Cog, emoji=1268851128548724756):
 
         if enabled:
             return await ctx.send(
-                embed=orange_embed(
+                view=orange_view(
                     description=f"{self.bot.no} Anti-Alt is already enabled. Use `@Lucent antialt disable` first."
                 )
             )
 
-        wizard = SetupWizardView(ctx)
-        msg = await ctx.send(
-            embed=await ctx_embed(
-                ctx,
-                title="Anti-Alt Setup (1/2)",
-                description=(
-                    "**Select a protection level** and optionally set the minimum account age.\n\n"
-                    + "\n".join(
-                        f"{emoji} **Level {n} — {name}:** {desc}"
-                        for n, (emoji, name, desc) in LEVELS.items()
-                    )
-                ),
+        wizard_container = make_container(
+            title="Anti-Alt Setup (1/2)",
+            description=(
+                "**Select a protection level** and optionally set the minimum account age.\n\n"
+                + "\n".join(
+                    f"{emoji} **Level {n} — {name}:** {desc}"
+                    for n, (emoji, name, desc) in LEVELS.items()
+                )
             ),
-            view=wizard,
         )
+        wizard = SetupWizardView(ctx, wizard_container)
+        msg = await ctx.send(view=wizard)
         await wizard.wait()
 
         if wizard.level == -1:
             return await msg.edit(
-                embed=red_embed(description="Setup cancelled."), view=None
+                view=red_view(description=f"{self.bot.no} Setup cancelled.")
             )
 
-        role_view = RoleChoiceView(ctx)
-        await msg.edit(
-            embed=await ctx_embed(
-                ctx,
-                title="Anti-Alt Setup (2/2)",
-                description=(
-                    f"**Level:** {LEVELS[wizard.level][0]} Level {wizard.level} — {LEVELS[wizard.level][1]}\n"
-                    f"**Min Age:** {wizard.min_age} days\n\n"
-                    "Now select the **restricted role** (used for Level 1 restrict action), "
-                    "or let the bot create one automatically."
-                ),
+        role_container = make_container(
+            title="Anti-Alt Setup (2/2)",
+            description=(
+                f"**Level:** {LEVELS[wizard.level][0]} Level {wizard.level} — {LEVELS[wizard.level][1]}\n"
+                f"**Min Age:** {wizard.min_age} days\n\n"
+                "Now select the **restricted role** (used for Level 1 restrict action), "
+                "or let the bot create one automatically."
             ),
-            view=role_view,
         )
+        role_view = RoleChoiceView(ctx, role_container)
+        await msg.edit(view=role_view)
         await role_view.wait()
 
         if role_view.cancelled:
             return await msg.edit(
-                embed=red_embed(description="Setup cancelled."), view=None
+                view=red_view(description=f"{self.bot.no} Setup cancelled.")
             )
 
         restricted_role: discord.Role | None = role_view.role
 
         if role_view.create_new:
             await msg.edit(
-                embed=orange_embed(description="Creating the Restricted role…"),
-                view=None,
+                view=orange_view(description="Creating the Restricted role…"),
             )
             try:
                 restricted_role = await ctx.guild.create_role(
@@ -369,10 +415,9 @@ class AntiAlts(Cog, emoji=1268851128548724756):
                         pass
             except discord.HTTPException:
                 return await msg.edit(
-                    embed=red_embed(
+                    view=red_view(
                         description=f"{self.bot.no} Failed to create the Restricted role. Please create one manually and run setup again."
                     ),
-                    view=None,
                 )
 
         await self.protection.set_antialt(
@@ -386,23 +431,24 @@ class AntiAlts(Cog, emoji=1268851128548724756):
         )
         self._clear_cache(ctx.guild.id)
 
-        em = green_embed(
-            title=f"{self.bot.yes}  Anti-Alt Enabled",
-            description="Your configuration:",
-            timestamp=True,
+        await msg.edit(
+            view=green_view(
+                title=f"{self.bot.yes}  Anti-Alt Enabled",
+                description="Your configuration:",
+                fields=[
+                    (
+                        "Level",
+                        f"{LEVELS[wizard.level][0]} Level {wizard.level} — {LEVELS[wizard.level][1]}",
+                    ),
+                    ("Min Age", f"`{wizard.min_age}` days"),
+                    (
+                        "Role",
+                        restricted_role.mention if restricted_role else "`None`",
+                    ),
+                ],
+                timestamp=True,
+            ),
         )
-        em.add_field(
-            name="Level",
-            value=f"{LEVELS[wizard.level][0]} Level {wizard.level} — {LEVELS[wizard.level][1]}",
-            inline=True,
-        )
-        em.add_field(name="Min Age", value=f"`{wizard.min_age}` days", inline=True)
-        em.add_field(
-            name="Role",
-            value=restricted_role.mention if restricted_role else "`None`",
-            inline=True,
-        )
-        await msg.edit(embed=em, view=None)
 
     @antialt.command(name="disable")
     @commands.guild_only()
@@ -416,7 +462,7 @@ class AntiAlts(Cog, emoji=1268851128548724756):
         data = await self._get_data(ctx.guild.id)
         if not data or not data["enabled"]:
             return await ctx.send(
-                embed=orange_embed(
+                view=orange_view(
                     description=f"{self.bot.no} Anti-Alt is already disabled."
                 )
             )
@@ -426,7 +472,7 @@ class AntiAlts(Cog, emoji=1268851128548724756):
         await self.protection.set_antialt(ctx.guild.id, config)
         self._clear_cache(ctx.guild.id)
         await ctx.send(
-            embed=green_embed(
+            view=green_view(
                 description=f"{self.bot.yes} Anti-Alt has been **disabled**."
             )
         )
@@ -443,12 +489,12 @@ class AntiAlts(Cog, emoji=1268851128548724756):
         data = await self._get_data(ctx.guild.id)
         if not data or not data["enabled"]:
             return await ctx.send(
-                embed=red_embed(description=f"{self.bot.no} Anti-Alt is not enabled.")
+                view=red_view(description=f"{self.bot.no} Anti-Alt is not enabled.")
             )
 
         if days <= 0:
             return await ctx.send(
-                embed=red_embed(
+                view=red_view(
                     description=f"{self.bot.no} Days must be a positive integer."
                 )
             )
@@ -458,7 +504,7 @@ class AntiAlts(Cog, emoji=1268851128548724756):
         await self.protection.set_antialt(ctx.guild.id, config)
         self._clear_cache(ctx.guild.id)
         await ctx.send(
-            embed=green_embed(
+            view=green_view(
                 description=f"{self.bot.yes} Minimum account age updated to **{days}** day(s)."
             )
         )
@@ -475,12 +521,12 @@ class AntiAlts(Cog, emoji=1268851128548724756):
         data = await self._get_data(ctx.guild.id)
         if not data or not data["enabled"]:
             return await ctx.send(
-                embed=red_embed(description=f"{self.bot.no} Anti-Alt is not enabled.")
+                view=red_view(description=f"{self.bot.no} Anti-Alt is not enabled.")
             )
 
         if level not in LEVELS:
             return await ctx.send(
-                embed=red_embed(description=f"{self.bot.no} Level must be 1, 2, or 3.")
+                view=red_view(description=f"{self.bot.no} Level must be 1, 2, or 3.")
             )
 
         config = await self.protection.antialt(ctx.guild.id)
@@ -489,7 +535,7 @@ class AntiAlts(Cog, emoji=1268851128548724756):
         self._clear_cache(ctx.guild.id)
         emoji, name, desc = LEVELS[level]
         await ctx.send(
-            embed=green_embed(
+            view=green_view(
                 description=f"{self.bot.yes} Protection level updated to **{emoji} Level {level} — {name}**."
             )
         )
@@ -506,7 +552,7 @@ class AntiAlts(Cog, emoji=1268851128548724756):
         data = await self._get_data(ctx.guild.id)
         if not data or not data["enabled"]:
             return await ctx.send(
-                embed=red_embed(description=f"{self.bot.no} Anti-Alt is not enabled.")
+                view=red_view(description=f"{self.bot.no} Anti-Alt is not enabled.")
             )
 
         config = await self.protection.antialt(ctx.guild.id)
@@ -514,7 +560,7 @@ class AntiAlts(Cog, emoji=1268851128548724756):
         await self.protection.set_antialt(ctx.guild.id, config)
         self._clear_cache(ctx.guild.id)
         await ctx.send(
-            embed=green_embed(
+            view=green_view(
                 description=f"{self.bot.yes} Restricted role updated to {role.mention}."
             )
         )
@@ -528,9 +574,13 @@ class AntiAlts(Cog, emoji=1268851128548724756):
             return
 
         data = await self._get_data(ctx.guild.id)
-        em = await ctx_embed(ctx, timestamp=True)
-        em = _build_antialt_status_embed(em, ctx.guild, data, self.bot.yes, self.bot.no)
-        await ctx.send(embed=em)
+        await ctx.send(
+            view=container_view(
+                _build_antialt_status_container(
+                    ctx.guild, data, self.bot.yes, self.bot.no
+                )
+            )
+        )
 
 
 class ModuleToggleSelect(discord.ui.Select):
@@ -567,7 +617,7 @@ class ModuleToggleSelect(discord.ui.Select):
         await interaction.response.defer()
 
 
-class ModuleToggleView(discord.ui.View):
+class ModuleToggleView(discord.ui.LayoutView):
     def __init__(
         self,
         ctx: Context,
@@ -577,6 +627,7 @@ class ModuleToggleView(discord.ui.View):
         *,
         can_read_message_content: bool = True,
         on_confirm,
+        container: discord.ui.Container,
     ):
         super().__init__(timeout=60)
         self.ctx = ctx
@@ -593,33 +644,49 @@ class ModuleToggleView(discord.ui.View):
             available,
             can_read_message_content=can_read_message_content,
         )
-        self.add_item(self.selector)
+        self.confirm_btn = discord.ui.Button(
+            label="Confirm", style=discord.ButtonStyle.success
+        )
+        self.confirm_btn.callback = self._confirm
+        self.cancel_btn = discord.ui.Button(
+            label="Cancel", style=discord.ButtonStyle.danger
+        )
+        self.cancel_btn.callback = self._cancel
+
+        self.add_item(container)
+        self.add_item(discord.ui.ActionRow(self.selector))
+        self.add_item(discord.ui.ActionRow(self.confirm_btn, self.cancel_btn))
 
     async def interaction_check(self, interaction: discord.Interaction) -> bool:
         if interaction.user.id != self.ctx.author.id:
-            await interaction.response.send_message("Not your menu.", ephemeral=True)
+            await interaction.response.send_message(
+                view=red_view(description=f"{self.ctx.bot.no} Not your menu."),
+                ephemeral=True,
+            )
             return False
         return True
 
-    @discord.ui.button(label="Confirm", style=discord.ButtonStyle.success, row=1)
-    async def confirm(self, interaction: discord.Interaction, _: discord.ui.Button):
+    async def _confirm(self, interaction: discord.Interaction):
         self.selected_modules = list(self.selector.values or self.selected_modules)
         if not self.selected_modules:
             return await interaction.response.send_message(
-                "Select at least one module first.", ephemeral=True
+                view=red_view(
+                    description=f"{self.ctx.bot.no} Select at least one module first."
+                ),
+                ephemeral=True,
             )
         await interaction.response.defer()
         await self.on_confirm(interaction, self.selected_modules, self.cfg, self.mode)
         self.stop()
 
-    @discord.ui.button(label="Cancel", style=discord.ButtonStyle.danger, row=1)
-    async def cancel(self, interaction: discord.Interaction, _: discord.ui.Button):
+    async def _cancel(self, interaction: discord.Interaction):
         self.cancelled = True
         self.selected_modules = []
         self.stop()
         await interaction.response.edit_message(
-            embed=red_embed(description="Cancelled - no changes made."),
-            view=None,
+            view=red_view(
+                description=f"{self.ctx.bot.no} Cancelled - no changes made."
+            ),
         )
 
 
@@ -694,7 +761,10 @@ class ThresholdModal(discord.ui.Modal, title="Add Warn Threshold"):
                 raise ValueError
         except ValueError:
             await i.response.send_message(
-                "Warn count must be a positive integer.", ephemeral=True
+                view=red_view(
+                    description=f"{self._view.ctx.bot.no} Warn count must be a positive integer."
+                ),
+                ephemeral=True,
             )
             return
 
@@ -716,44 +786,70 @@ class ThresholdModal(discord.ui.Modal, title="Add Warn Threshold"):
         self._view.thresholds.append(entry)
         self._view.action = None
         await i.response.send_message(
-            f"Added: **{warns} warns → {entry['action'].replace('_', ' ').title()}**",
+            view=green_view(
+                description=f"{self._view.ctx.bot.yes} Added: **{warns} warns → {entry['action'].replace('_', ' ').title()}**"
+            ),
             ephemeral=True,
         )
 
 
-class ThresholdBuilderView(discord.ui.View):
-    def __init__(self, ctx: Context, existing: list[dict], is_pro: bool):
+class ThresholdBuilderView(discord.ui.LayoutView):
+    def __init__(
+        self,
+        ctx: Context,
+        existing: list[dict],
+        is_pro: bool,
+        container: discord.ui.Container,
+    ):
         super().__init__(timeout=120)
         self.ctx = ctx
         self.thresholds: list[dict] = list(existing)
         self.action: str | None = None
-        self.add_item(ThresholdActionSelect(is_pro))
+
+        self.add_btn = discord.ui.Button(
+            label="➕ Add threshold", style=discord.ButtonStyle.primary
+        )
+        self.add_btn.callback = self._add
+
+        self.clear_btn = discord.ui.Button(
+            label="🗑 Clear all", style=discord.ButtonStyle.danger
+        )
+        self.clear_btn.callback = self._clear
+
+        self.save_btn = discord.ui.Button(
+            label="✅ Save", style=discord.ButtonStyle.success
+        )
+        self.save_btn.callback = self._save
+
+        self.add_item(container)
+        self.add_item(discord.ui.ActionRow(ThresholdActionSelect(is_pro)))
+        self.add_item(discord.ui.ActionRow(self.add_btn, self.clear_btn, self.save_btn))
 
     async def interaction_check(self, interaction: discord.Interaction) -> bool:
         if interaction.user.id != self.ctx.author.id:
-            await interaction.response.send_message("Not your menu.", ephemeral=True)
+            await interaction.response.send_message(
+                view=red_view(description=f"{self.ctx.bot.no} Not your menu."),
+                ephemeral=True,
+            )
             return False
         return True
 
-    @discord.ui.button(
-        label="➕ Add threshold", style=discord.ButtonStyle.primary, row=1
-    )
-    async def add(self, interaction: discord.Interaction, _: discord.ui.Button):
+    async def _add(self, interaction: discord.Interaction):
         if not self.action:
             return await interaction.response.send_message(
-                "Select an action first.", ephemeral=True
+                view=red_view(description=f"{self.ctx.bot.no} Select an action first."),
+                ephemeral=True,
             )
         await interaction.response.send_modal(ThresholdModal(self))
 
-    @discord.ui.button(label="🗑 Clear all", style=discord.ButtonStyle.danger, row=1)
-    async def clear(self, interaction: discord.Interaction, _: discord.ui.Button):
+    async def _clear(self, interaction: discord.Interaction):
         self.thresholds.clear()
         await interaction.response.send_message(
-            "All thresholds cleared.", ephemeral=True
+            view=green_view(description=f"{self.ctx.bot.yes} All thresholds cleared."),
+            ephemeral=True,
         )
 
-    @discord.ui.button(label="✅ Save", style=discord.ButtonStyle.success, row=1)
-    async def save(self, interaction: discord.Interaction, _: discord.ui.Button):
+    async def _save(self, interaction: discord.Interaction):
         self.stop()
         await interaction.response.defer()
 
@@ -811,8 +907,7 @@ def _modules_for_tier(tier: Tier, can_read_content: bool) -> tuple[str, ...]:
     )
 
 
-def _build_automod_status_embed(
-    em: discord.Embed,
+def _build_automod_status_container(
     guild: discord.Guild,
     enabled: bool,
     module_config: dict,
@@ -820,7 +915,8 @@ def _build_automod_status_embed(
     bot_yes: str,
     bot_no: str,
     can_read_message_content: bool = True,
-) -> discord.Embed:
+    extra_fields: list[tuple[str, str]] | None = None,
+) -> discord.ui.Container:
     tier_label = plan(tier).name
     module_cap = limit_for_tier(Limit.AUTOMOD_MODULES, tier)
     active_count = len(enabled_modules(module_config))
@@ -828,14 +924,6 @@ def _build_automod_status_embed(
         f"\n**Active Modules:** {active_count} / {module_cap}"
         if module_cap is not None
         else ""
-    )
-
-    em.title = "<:wrench:1268855253768339476>  AutoMod Configuration"
-    em.description = (
-        f"**Status:** {f'{bot_yes} Enabled' if enabled else f'{bot_no} Disabled'}\n"
-        f"**Plan:** {tier_label}\n"
-        f"**Server:** {guild.name}"
-        f"{limit_line}"
     )
 
     def module_line(module: str, locked: bool = False) -> str:
@@ -860,9 +948,11 @@ def _build_automod_status_embed(
         for module in PRO_MODULES
     ]
 
-    em.add_field(name="Free Modules", value="\n".join(free_lines), inline=True)
-    em.add_field(name="Plus Modules", value="\n".join(plus_lines), inline=True)
-    em.add_field(name="Pro Modules", value="\n".join(pro_lines), inline=True)
+    fields: list[tuple[str, str]] = [
+        ("Free Modules", "\n".join(free_lines)),
+        ("Plus Modules", "\n".join(plus_lines)),
+        ("Pro Modules", "\n".join(pro_lines)),
+    ]
 
     thresholds: list[dict] = sorted(
         module_config.get("thresholds", []), key=lambda t: t["warns"]
@@ -874,7 +964,7 @@ def _build_automod_status_embed(
     if threshold_cap is not None and len(thresholds) > threshold_cap:
         t_text += f"\n🔒 Additional thresholds require **{plan(Tier.PLUS).name}**"
 
-    em.add_field(name="Warn Thresholds", value=t_text, inline=False)
+    fields.append(("Warn Thresholds", t_text))
 
     overrides: dict = module_config.get("overrides", {})
     if tier >= minimum_tier(Feature.AUTOMOD_ADVANCED_SETTINGS) and overrides:
@@ -882,34 +972,38 @@ def _build_automod_status_embed(
             f"<#{cid}>: {len(mods)} override(s)"
             for cid, mods in list(overrides.items())[:5]
         ]
-        em.add_field(name="Channel Overrides", value="\n".join(lines), inline=False)
+        fields.append(("Channel Overrides", "\n".join(lines)))
 
     elif tier < minimum_tier(Feature.AUTOMOD_ADVANCED_SETTINGS):
-        em.add_field(
-            name="Channel Overrides",
-            value=f"🔒 Requires **{plan(Tier.PLUS).name}**",
-            inline=False,
-        )
+        fields.append(("Channel Overrides", f"🔒 Requires **{plan(Tier.PLUS).name}**"))
 
     decay = module_config.get("warn_decay_days")
 
     if tier >= minimum_tier(Feature.AUTOMOD_DECAY):
-        em.add_field(
-            name="Warn Decay",
-            value=f"Warns older than `{decay}` days don't count"
-            if decay
-            else "Disabled",
-            inline=False,
+        fields.append(
+            (
+                "Warn Decay",
+                f"Warns older than `{decay}` days don't count" if decay else "Disabled",
+            )
         )
     else:
-        em.add_field(
-            name="Warn Decay",
-            value=f"🔒 Requires **{plan(Tier.PRO).name}**",
-            inline=False,
-        )
+        fields.append(("Warn Decay", f"🔒 Requires **{plan(Tier.PRO).name}**"))
 
-    em.set_thumbnail(url=guild.icon.url if guild.icon else None)
-    return em
+    if extra_fields:
+        fields.extend(extra_fields)
+
+    return make_container(
+        title="<:wrench:1268855253768339476>  AutoMod Configuration",
+        description=(
+            f"**Status:** {f'{bot_yes} Enabled' if enabled else f'{bot_no} Disabled'}\n"
+            f"**Plan:** {tier_label}\n"
+            f"**Server:** {guild.name}"
+            f"{limit_line}"
+        ),
+        fields=fields,
+        thumbnail_url=guild.icon.url if guild.icon else None,
+        timestamp=True,
+    )
 
 
 class AutoModeration(Cog, emoji=1268880500248936491):
@@ -952,9 +1046,7 @@ class AutoModeration(Cog, emoji=1268880500248936491):
         module_config = row.get("config") or {}
         tier = await _guild_tier(self.bot, ctx.guild.id)
 
-        em = await ctx_embed(ctx, timestamp=True)
-        em = _build_automod_status_embed(
-            em,
+        container = _build_automod_status_container(
             ctx.guild,
             enabled,
             module_config,
@@ -962,33 +1054,33 @@ class AutoModeration(Cog, emoji=1268880500248936491):
             self.bot.yes,
             self.bot.no,
             can_read_message_content=True,
+            extra_fields=[
+                (
+                    "Commands",
+                    (
+                        "`@Lucent automod` — full configuration summary\n"
+                        "`@Lucent automod enable` / `disable` — toggle system\n"
+                        "`@Lucent automod enable <module>` — enable a module  **[Plus: unlimited / Free: 1]**\n"
+                        "`@Lucent automod disable <module>` — disable a module\n"
+                        "`@Lucent automod modules` — bulk module manager  **[Plus]**\n"
+                        "`@Lucent automod thresholds` — warn thresholds  **[Plus: unlimited / Free: 1]**\n"
+                        "`@Lucent automod override #ch module on/off` — per-channel override  **[Plus]**\n"
+                        "`@Lucent automod settings module key value` — tweak settings  **[Plus]**\n"
+                        "`@Lucent automod decay <days>` — warn decay  **[Pro]**"
+                    ),
+                ),
+                (
+                    "Availability",
+                    (
+                        "Metadata-based protection works on every plan. Content scanners "
+                        "(banned words, caps, invites, emoji, zalgo, scam links, line and "
+                        "character repeats) are available according to your server's plan. "
+                        f"[Compare plans]({UPGRADE_URL})."
+                    ),
+                ),
+            ],
         )
-        em.add_field(
-            name="Commands",
-            value=(
-                "`@Lucent automod` — full configuration summary\n"
-                "`@Lucent automod enable` / `disable` — toggle system\n"
-                "`@Lucent automod enable <module>` — enable a module  **[Plus: unlimited / Free: 1]**\n"
-                "`@Lucent automod disable <module>` — disable a module\n"
-                "`@Lucent automod modules` — bulk module manager  **[Plus]**\n"
-                "`@Lucent automod thresholds` — warn thresholds  **[Plus: unlimited / Free: 1]**\n"
-                "`@Lucent automod override #ch module on/off` — per-channel override  **[Plus]**\n"
-                "`@Lucent automod settings module key value` — tweak settings  **[Plus]**\n"
-                "`@Lucent automod decay <days>` — warn decay  **[Pro]**"
-            ),
-            inline=False,
-        )
-        em.add_field(
-            name="Availability",
-            value=(
-                "Metadata-based protection works on every plan. Content scanners "
-                "(banned words, caps, invites, emoji, zalgo, scam links, line and "
-                "character repeats) are available according to your server's plan. "
-                f"[Compare plans]({UPGRADE_URL})."
-            ),
-            inline=False,
-        )
-        await ctx.send(embed=em)
+        await ctx.send(view=container_view(container))
 
     @automod.command(name="enable")
     @commands.guild_only()
@@ -1026,7 +1118,7 @@ class AutoModeration(Cog, emoji=1268880500248936491):
                     else ""
                 )
                 return await ctx.send(
-                    embed=green_embed(
+                    view=green_view(
                         description=f"{self.bot.yes} AutoMod **enabled**.{note}"
                     )
                 )
@@ -1040,13 +1132,13 @@ class AutoModeration(Cog, emoji=1268880500248936491):
 
             await self._upsert_config(ctx.guild.id, config_data, enabled=True)
             return await ctx.send(
-                embed=green_embed(description=f"{self.bot.yes} AutoMod **enabled**.")
+                view=green_view(description=f"{self.bot.yes} AutoMod **enabled**.")
             )
 
         module = module.lower()
         if module not in ALL_MODULES:
             return await ctx.send(
-                embed=red_embed(
+                view=red_view(
                     description=(
                         f"{self.bot.no} `{module}` is not a valid module.\n"
                         f"**Free:** {', '.join(f'`{m}`' for m in FREE_MODULES)}\n"
@@ -1060,9 +1152,9 @@ class AutoModeration(Cog, emoji=1268880500248936491):
         required = self.protection.required_tier(module)
         if tier < required:
             return await ctx.send(
-                embed=orange_embed(
+                view=orange_view(
                     description=(
-                        f"🔒 `{module.replace('_', ' ').title()}` requires "
+                        f"{self.bot.no} `{module.replace('_', ' ').title()}` requires "
                         f"**{plan(required).name}** or higher. "
                         f"[Compare plans]({UPGRADE_URL})."
                     )
@@ -1076,9 +1168,9 @@ class AutoModeration(Cog, emoji=1268880500248936491):
             active = enabled_modules(cfg)
             if len(active) >= module_cap:
                 return await ctx.send(
-                    embed=orange_embed(
+                    view=orange_view(
                         description=(
-                            f"🔒 {quota_message(Limit.AUTOMOD_MODULES, tier, used=len(active))}\n"
+                            f"{self.bot.no} {quota_message(Limit.AUTOMOD_MODULES, tier, used=len(active))}\n"
                             "Disable an active module first with `@Lucent automod disable <module>`, "
                             f"or [compare plans]({UPGRADE_URL})."
                         )
@@ -1090,7 +1182,7 @@ class AutoModeration(Cog, emoji=1268880500248936491):
 
         await self._upsert_config(ctx.guild.id, cfg)
         await ctx.send(
-            embed=green_embed(
+            view=green_view(
                 description=f"{self.bot.yes} `{module.replace('_', ' ').title()}` **enabled**."
             )
         )
@@ -1107,13 +1199,13 @@ class AutoModeration(Cog, emoji=1268880500248936491):
         if module is None:
             await self._upsert_config(ctx.guild.id, {}, enabled=False)
             return await ctx.send(
-                embed=green_embed(description=f"{self.bot.yes} AutoMod **disabled**.")
+                view=green_view(description=f"{self.bot.yes} AutoMod **disabled**.")
             )
 
         module = module.lower()
         if module not in ALL_MODULES:
             return await ctx.send(
-                embed=red_embed(
+                view=red_view(
                     description=f"{self.bot.no} `{module}` is not a valid module."
                 )
             )
@@ -1124,7 +1216,7 @@ class AutoModeration(Cog, emoji=1268880500248936491):
         cfg[module] = {**(entry if isinstance(entry, dict) else {}), "enabled": False}
         await self._upsert_config(ctx.guild.id, cfg)
         await ctx.send(
-            embed=green_embed(
+            view=green_view(
                 description=f"{self.bot.yes} `{module.replace('_', ' ').title()}` **disabled**."
             )
         )
@@ -1142,7 +1234,7 @@ class AutoModeration(Cog, emoji=1268880500248936491):
         mode = mode.lower()
         if mode not in ("enable", "disable"):
             return await ctx.send(
-                embed=red_embed(
+                view=red_view(
                     description=f"{self.bot.no} Mode must be `enable` or `disable`."
                 )
             )
@@ -1151,8 +1243,8 @@ class AutoModeration(Cog, emoji=1268880500248936491):
         available = list(_modules_for_tier(tier, True))
         if not available:
             return await ctx.send(
-                embed=orange_embed(
-                    description="No configurable modules are available for this tier."
+                view=orange_view(
+                    description=f"{self.bot.no} No configurable modules are available for this tier."
                 )
             )
         row = await self._get_row(ctx.guild.id)
@@ -1176,10 +1268,9 @@ class AutoModeration(Cog, emoji=1268880500248936491):
                 f"`{m.replace('_', ' ').title()}`" for m in selected_modules
             )
             await interaction.edit_original_response(
-                embed=green_embed(
+                view=green_view(
                     description=f"{self.bot.yes} {current_mode.title()}d: {changed}"
                 ),
-                view=None,
             )
 
         view = ModuleToggleView(
@@ -1189,15 +1280,12 @@ class AutoModeration(Cog, emoji=1268880500248936491):
             available,
             can_read_message_content=True,
             on_confirm=_save_modules,
-        )
-        await ctx.send(
-            embed=await ctx_embed(
-                ctx,
+            container=make_container(
                 title="Module Manager",
                 description=f"Select modules to **{mode}**, then click **Confirm**.",
             ),
-            view=view,
         )
+        await ctx.send(view=view)
 
     @automod.command(name="thresholds", aliases=["threshold"])
     @commands.guild_only()
@@ -1227,21 +1315,18 @@ class AutoModeration(Cog, emoji=1268880500248936491):
         elif not is_pro:
             upsell = f"\n\n💎 **{plan(Tier.PRO).name}** unlocks Temp Ban, Add Role, Remove Role actions."
 
-        view = ThresholdBuilderView(ctx, existing, is_pro)
-        msg = await ctx.send(
-            embed=await ctx_embed(
-                ctx,
-                title="Warn Threshold Builder",
-                description=(
-                    "**Current thresholds:**\n" + _threshold_summary(existing) + "\n\n"
-                    "1. Pick an **action** from the dropdown\n"
-                    "2. Click **➕ Add threshold** and fill in the warn count\n"
-                    "3. Repeat to stack multiple thresholds\n"
-                    "4. Click **✅ Save** when done" + upsell
-                ),
+        builder_container = make_container(
+            title="Warn Threshold Builder",
+            description=(
+                "**Current thresholds:**\n" + _threshold_summary(existing) + "\n\n"
+                "1. Pick an **action** from the dropdown\n"
+                "2. Click **➕ Add threshold** and fill in the warn count\n"
+                "3. Repeat to stack multiple thresholds\n"
+                "4. Click **✅ Save** when done" + upsell
             ),
-            view=view,
         )
+        view = ThresholdBuilderView(ctx, existing, is_pro, builder_container)
+        msg = await ctx.send(view=view)
         await view.wait()
 
         new_thresholds = view.thresholds
@@ -1252,9 +1337,9 @@ class AutoModeration(Cog, emoji=1268880500248936491):
                 :threshold_cap
             ]
             await ctx.send(
-                embed=orange_embed(
+                view=orange_view(
                     description=(
-                        f"{quota_message(Limit.AUTOMOD_THRESHOLDS, tier)}\n"
+                        f"{self.bot.no} {quota_message(Limit.AUTOMOD_THRESHOLDS, tier)}\n"
                         "Only the lowest thresholds were saved. "
                         f"[Compare plans]({UPGRADE_URL})."
                     )
@@ -1267,9 +1352,9 @@ class AutoModeration(Cog, emoji=1268880500248936491):
                 if original_action in PRO_ACTIONS:
                     t["action"] = "kick"
                     await ctx.send(
-                        embed=orange_embed(
+                        view=orange_view(
                             description=(
-                                f"🔒 `{original_action}` requires "
+                                f"{self.bot.no} `{original_action}` requires "
                                 f"**{plan(Tier.PRO).name}** — replaced with `kick`. "
                                 f"[Compare plans]({UPGRADE_URL}) to use Temp Ban, "
                                 "Add Role, or Remove Role."
@@ -1280,12 +1365,11 @@ class AutoModeration(Cog, emoji=1268880500248936491):
         cfg["thresholds"] = new_thresholds
         await self._upsert_config(ctx.guild.id, cfg)
         await msg.edit(
-            embed=green_embed(
-                title="Thresholds Saved",
+            view=green_view(
+                title=f"{self.bot.yes} Thresholds Saved",
                 description=_threshold_summary(new_thresholds)
                 or "All thresholds cleared.",
             ),
-            view=None,
         )
 
     @automod.command(name="override")
@@ -1312,15 +1396,13 @@ class AutoModeration(Cog, emoji=1268880500248936491):
 
         if module not in ALL_MODULES:
             return await ctx.send(
-                embed=red_embed(
+                view=red_view(
                     description=f"{self.bot.no} `{module}` is not a valid module."
                 )
             )
         if state not in ("on", "off", "enable", "disable"):
             return await ctx.send(
-                embed=red_embed(
-                    description=f"{self.bot.no} State must be `on` or `off`."
-                )
+                view=red_view(description=f"{self.bot.no} State must be `on` or `off`.")
             )
 
         enabled = state in ("on", "enable")
@@ -1334,7 +1416,7 @@ class AutoModeration(Cog, emoji=1268880500248936491):
 
         await self._upsert_config(ctx.guild.id, cfg)
         await ctx.send(
-            embed=green_embed(
+            view=green_view(
                 description=(
                     f"{self.bot.yes} `{module.replace('_', ' ').title()}` "
                     f"{'enabled' if enabled else 'disabled'} in {channel.mention}."
@@ -1370,7 +1452,7 @@ class AutoModeration(Cog, emoji=1268880500248936491):
         module = module.lower()
         if module not in ALL_MODULES:
             return await ctx.send(
-                embed=red_embed(
+                view=red_view(
                     description=f"{self.bot.no} `{module}` is not a valid module."
                 )
             )
@@ -1381,9 +1463,9 @@ class AutoModeration(Cog, emoji=1268880500248936491):
             tier = await _guild_tier(self.bot, ctx.guild.id)
             if tier < required:
                 return await ctx.send(
-                    embed=orange_embed(
+                    view=orange_view(
                         description=(
-                            f"🔒 `{module} {setting}` requires the "
+                            f"{self.bot.no} `{module} {setting}` requires the "
                             f"**{plan(required).name}** plan. "
                             f"[Compare plans]({UPGRADE_URL})"
                         )
@@ -1401,7 +1483,9 @@ class AutoModeration(Cog, emoji=1268880500248936491):
             words = [part.strip()[:100] for part in value.split(",") if part.strip()]
             if not words or len(words) > 100:
                 return await ctx.send(
-                    embed=red_embed(description="Provide 1–100 comma-separated words.")
+                    view=red_view(
+                        description=f"{self.bot.no} Provide 1–100 comma-separated words."
+                    )
                 )
             entry["words"] = sorted(set(entry.get("words", []) + words))[:100]
         elif setting == "whitelist":
@@ -1418,7 +1502,7 @@ class AutoModeration(Cog, emoji=1268880500248936491):
         cfg[module] = entry
         await self._upsert_config(ctx.guild.id, cfg)
         await ctx.send(
-            embed=green_embed(
+            view=green_view(
                 description=f"{self.bot.yes} `{module.replace('_', ' ').title()}` → `{setting}` = `{value}`."
             )
         )
@@ -1437,7 +1521,7 @@ class AutoModeration(Cog, emoji=1268880500248936491):
             return
         if days < 0:
             return await ctx.send(
-                embed=red_embed(description=f"{self.bot.no} Days must be 0 or greater.")
+                view=red_view(description=f"{self.bot.no} Days must be 0 or greater.")
             )
 
         row = await self._get_row(ctx.guild.id)
@@ -1447,15 +1531,13 @@ class AutoModeration(Cog, emoji=1268880500248936491):
             cfg.pop("warn_decay_days", None)
             await self._upsert_config(ctx.guild.id, cfg)
             return await ctx.send(
-                embed=green_embed(
-                    description=f"{self.bot.yes} Warn decay **disabled**."
-                )
+                view=green_view(description=f"{self.bot.yes} Warn decay **disabled**.")
             )
 
         cfg["warn_decay_days"] = days
         await self._upsert_config(ctx.guild.id, cfg)
         await ctx.send(
-            embed=green_embed(
+            view=green_view(
                 description=f"{self.bot.yes} Warns older than **{days}** days will no longer count toward thresholds."
             )
         )
@@ -1473,17 +1555,17 @@ class AutoModeration(Cog, emoji=1268880500248936491):
         enabled = row.get("enabled", False)
         module_config = row.get("config") or {}
         tier = await _guild_tier(self.bot, ctx.guild.id)
-        em = await ctx_embed(ctx, timestamp=True)
         await ctx.send(
-            embed=_build_automod_status_embed(
-                em,
-                ctx.guild,
-                enabled,
-                module_config,
-                tier,
-                self.bot.yes,
-                self.bot.no,
-                can_read_message_content=True,
+            view=container_view(
+                _build_automod_status_container(
+                    ctx.guild,
+                    enabled,
+                    module_config,
+                    tier,
+                    self.bot.yes,
+                    self.bot.no,
+                    can_read_message_content=True,
+                )
             )
         )
 

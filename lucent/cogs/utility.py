@@ -30,13 +30,14 @@ from utils.config import (
     SUPPORT_SERVER,
     UPGRADE_URL,
 )
-from utils.embed import (
-    ctx_embed,
-    golden_embed,
-    green_embed,
-    normal_embed,
-    orange_embed,
-    red_embed,
+from utils.container import (
+    GOLD_COLOR,
+    container_view,
+    green_view,
+    make_container,
+    normal_view,
+    orange_view,
+    red_view,
 )
 
 _TZ_NAMES: list[str] | None = None
@@ -155,27 +156,27 @@ class Utility(Cog, emoji=1268855253768339476):
     async def status(self, ctx: Context) -> None:
         """Show bot health, uptime and server counts."""
         start = time.perf_counter()
-        message = await ctx.send("Gathering status...")
+        message = await ctx.send(view=normal_view(description="Gathering status..."))
         bot_ping = (time.perf_counter() - start) * 1000.0
 
         guilds = len(self.bot.guilds)
         members = sum(g.member_count or 0 for g in self.bot.guilds)
-        em = await ctx_embed(ctx, title="Bot Status", timestamp=True)
-        em.add_field(name="Uptime", value=f"`{self._uptime()}`", inline=True)
-        em.add_field(
-            name="Latency",
-            value=f"API: `{round(self.bot.latency * 1000)} ms`\nBot: `{bot_ping:.0f} ms`",
-            inline=True,
+        view = normal_view(
+            title="Bot Status",
+            fields=[
+                ("Uptime", f"`{self._uptime()}`"),
+                (
+                    "Latency",
+                    f"API: `{round(self.bot.latency * 1000)} ms`\nBot: `{bot_ping:.0f} ms`",
+                ),
+                ("Guilds", f"`{guilds}`"),
+                ("Members", f"`{members:,}`"),
+                ("Commands", f"`{len(list(self.bot.walk_commands()))}`"),
+                ("Workflows", "`@Lucent workflow list`"),
+            ],
+            timestamp=True,
         )
-        em.add_field(name="Guilds", value=f"`{guilds}`", inline=True)
-        em.add_field(name="Members", value=f"`{members:,}`", inline=True)
-        em.add_field(
-            name="Commands",
-            value=f"`{len(list(self.bot.walk_commands()))}`",
-            inline=True,
-        )
-        em.add_field(name="Workflows", value="`@Lucent workflow list`", inline=True)
-        await message.edit(content=None, embed=em)
+        await message.edit(view=view)
 
     @commands.hybrid_command(
         name="timezone",
@@ -195,7 +196,7 @@ class Utility(Cog, emoji=1268855253768339476):
                 ZoneInfo(timezone)
             except (ValueError, KeyError):
                 await ctx.send(
-                    embed=red_embed(
+                    view=red_view(
                         description=(
                             f"{self.bot.no} `{timezone}` is not a valid IANA timezone. "
                             "See https://en.wikipedia.org/wiki/List_of_tz_database_time_zones"
@@ -211,7 +212,7 @@ class Utility(Cog, emoji=1268855253768339476):
                     timezone,
                 )
             await ctx.send(
-                embed=green_embed(
+                view=green_view(
                     description=f"{self.bot.yes} Timezone set to `{timezone}`."
                 )
             )
@@ -225,7 +226,7 @@ class Utility(Cog, emoji=1268855253768339476):
             )
         if not tz_name:
             await ctx.send(
-                embed=red_embed(
+                view=red_view(
                     description=f"{self.bot.no} No timezone set for {member.mention}. "
                     "Use `@Lucent timezone Europe/London`."
                 )
@@ -235,18 +236,17 @@ class Utility(Cog, emoji=1268855253768339476):
             now = datetime.datetime.now(ZoneInfo(tz_name))
         except (ValueError, KeyError):
             await ctx.send(
-                embed=red_embed(
+                view=red_view(
                     description=f"{self.bot.no} `{tz_name}` is not a valid timezone."
                 )
             )
             return
         await ctx.send(
-            embed=await ctx_embed(
-                ctx,
+            view=normal_view(
                 description=(
                     f"\N{TIMER CLOCK} {member.mention}'s timezone is `{tz_name}`.\n"
                     f"Current time: `{now.strftime('%d-%m-%Y %H:%M:%S %Z')}`"
-                ),
+                )
             )
         )
 
@@ -267,7 +267,9 @@ class Utility(Cog, emoji=1268855253768339476):
         """Show the server's tier, billing status, usage and plan comparison."""
         if ctx.guild is None:
             await ctx.send(
-                embed=orange_embed(description="Plans and billing are server-only.")
+                view=orange_view(
+                    description=f"{self.bot.no} Plans and billing are server-only."
+                )
             )
             return
 
@@ -299,16 +301,6 @@ class Utility(Cog, emoji=1268855253768339476):
             except Exception:
                 # Usage counts are informational; entitlements come from the service.
                 usage = None
-
-        em = (
-            golden_embed(title="Plans & Entitlement", timestamp=True)
-            if paid
-            else await ctx_embed(ctx, title="Plans & Entitlement", timestamp=True)
-        )
-        em.description = (
-            f"**Current tier:** {details.name} ({_plan_price(tier)})\n"
-            f"{details.tagline} {_PLAN_HIGHLIGHTS[tier]}"
-        )
 
         status = str(_row_value(row, "status") or "none")
         raw_cancel = _row_value(row, "cancel_at_period_end")
@@ -346,7 +338,6 @@ class Utility(Cog, emoji=1268855253768339476):
             billing.append("**Renewal:** no billing period on file.")
         if row is None:
             billing.append("No subscription record \u2014 the Free plan applies.")
-        em.add_field(name="Billing", value="\n".join(billing), inline=False)
 
         usage_rows: list[tuple[str, int, Limit]] = [
             (
@@ -367,54 +358,62 @@ class Utility(Cog, emoji=1268855253768339476):
                 Limit.AUTOMOD_THRESHOLDS,
             ),
         ]
-        em.add_field(
-            name="Usage & limits",
-            value="\n".join(
-                f"**{label}:** `{used}` / {_limit_text(limit, tier)}"
-                for label, used, limit in usage_rows
-            ),
-            inline=False,
-        )
 
         comparison = _plan_comparison()
         if next_tier is None and UPGRADE_URL:
             comparison += f"\n[Compare plans]({UPGRADE_URL})"
-        em.add_field(name="Plan comparison", value=comparison, inline=False)
-        em.set_footer(
-            text="Cancelled paid plans keep their entitlement until current_period_end."
+
+        container = make_container(
+            title="Plans & Entitlement",
+            description=(
+                f"**Current tier:** {details.name} ({_plan_price(tier)})\n"
+                f"{details.tagline} {_PLAN_HIGHLIGHTS[tier]}"
+            ),
+            color=GOLD_COLOR if paid else None,
+            fields=[
+                ("Billing", "\n".join(billing)),
+                (
+                    "Usage & limits",
+                    "\n".join(
+                        f"**{label}:** `{used}` / {_limit_text(limit, tier)}"
+                        for label, used, limit in usage_rows
+                    ),
+                ),
+                ("Plan comparison", comparison),
+            ],
+            thumbnail_url=self.bot.user.display_avatar.url if self.bot.user else None,
+            footer="Cancelled paid plans keep their entitlement until current_period_end.",
+            timestamp=True,
         )
-        if self.bot.user:
-            em.set_thumbnail(url=self.bot.user.display_avatar.url)
 
         if next_tier is not None and UPGRADE_URL:
-            view = ui.View(timeout=None)
-            view.add_item(
+            row_ui = ui.ActionRow(
                 ui.Button(
                     label=f"Upgrade to {plan(next_tier).name}",
                     emoji="\N{SPARKLES}",
                     url=UPGRADE_URL,
                 )
             )
-            await ctx.send(embed=em, view=view)
+            await ctx.send(view=container_view(container, row_ui, timeout=None))
         else:
-            await ctx.send(embed=em)
+            await ctx.send(view=container_view(container, timeout=None))
 
     @commands.hybrid_command(
         name="invite", help="Add Lucent to a server.", with_app_command=False
     )
     async def invite(self, ctx: Context) -> None:
         """Single onboarding panel for invites, support and source."""
-        view = ui.View(timeout=None)
+        buttons: list[ui.Button] = []
         if REG_INVITE:
-            view.add_item(
+            buttons.append(
                 ui.Button(label="Invite", emoji="\N{LINK SYMBOL}", url=REG_INVITE)
             )
         if ADMIN_INVITE:
-            view.add_item(
+            buttons.append(
                 ui.Button(label="Invite (Admin)", emoji="\N{GEAR}", url=ADMIN_INVITE)
             )
         if SUPPORT_SERVER:
-            view.add_item(
+            buttons.append(
                 ui.Button(
                     label="Support Server",
                     emoji="\N{SPEECH BALLOON}",
@@ -433,12 +432,11 @@ class Utility(Cog, emoji=1268855253768339476):
             description += f"\n**[Support Server]({SUPPORT_SERVER})**"
         description += f"\n**[Source]({REPO_LINK})**"
 
-        em = await ctx_embed(
-            ctx,
-            title="About Lucent",
-            description=description,
-        )
-        await ctx.send(embed=em, view=view)
+        container = make_container(title="About Lucent", description=description)
+        items: list[ui.Item] = [container]
+        if buttons:
+            items.append(ui.ActionRow(*buttons))
+        await ctx.send(view=container_view(*items, timeout=None))
 
     @commands.hybrid_command(
         name="userinfo", help="Show information about a user.", with_app_command=False
@@ -485,24 +483,14 @@ class Utility(Cog, emoji=1268855253768339476):
         subset_flags = set_flags & user_badges_flags.keys()
         badges = [user_badges_flags[flag] for flag in subset_flags]
 
-        em = discord.Embed(
-            title="User Information",
-            color=int(hex_color[1:], 16),
-            timestamp=ctx.message.created_at,
-        )
-        em.description = f"""
+        description = f"""
 <:newmember:1268853457855709255> **Username:** {member.display_name} `[{member}]`
 <:id:1268872547915792487> **ID:** {member.id}
 <:timer:1268872526549745736> **Created:** {format_date(member.created_at)}
 {f"<:image:1268878284775755841> **[User Icon]({member.avatar.url})**" if member.avatar else ""}
-        """
+        """.strip()
 
-        em.set_thumbnail(url=avatar_url)
-        em.set_footer(
-            text=f"Requested by {ctx.author}",
-            icon_url=ctx.author.avatar.url if ctx.author.avatar else None,
-        )
-
+        fields: list[tuple[str, str]] = []
         if isinstance(member, discord.Member):
             uroles = [role.mention for role in member.roles if not role.is_default()]
             uroles.reverse()
@@ -516,19 +504,13 @@ class Utility(Cog, emoji=1268855253768339476):
                 else ("No roles")
             )
 
-            em.add_field(
-                name="Joined",
-                value=format_date(member.joined_at),
-                inline=False,
-            )
-
-            em.add_field(
-                name="Roles", value=", ".join(uroles) + user_roles, inline=False
-            )
-            em.add_field(
-                name="Member Bot",
-                value=f"{self.bot.yes} Yes" if member.bot else f"{self.bot.no} No",
-                inline=False,
+            fields.append(("Joined", format_date(member.joined_at)))
+            fields.append(("Roles", ", ".join(uroles) + user_roles))
+            fields.append(
+                (
+                    "Member Bot",
+                    f"{self.bot.yes} Yes" if member.bot else f"{self.bot.no} No",
+                )
             )
 
             if ctx.guild is not None:
@@ -539,17 +521,23 @@ class Utility(Cog, emoji=1268855253768339476):
                     isinstance(member, discord.Member)
                     and member.premium_since is not None
                 ):
-                    em.add_field(
-                        name="Boosted",
-                        value=format_date(member.premium_since),
-                        inline=False,
-                    )
+                    fields.append(("Boosted", format_date(member.premium_since)))
                     badges.append("<:booster:1268853959863570463>")
 
             if badges:
-                em.add_field(name="Badges", value=" ".join(badges), inline=False)
+                fields.append(("Badges", " ".join(badges)))
 
-            await ctx.send(embed=em)
+            await ctx.send(
+                view=normal_view(
+                    title="User Information",
+                    description=description,
+                    color=int(hex_color[1:], 16),
+                    fields=fields,
+                    thumbnail_url=avatar_url,
+                    footer=f"Requested by {ctx.author}",
+                    timestamp=True,
+                )
+            )
 
     @commands.hybrid_command(
         name="serverinfo",
@@ -576,72 +564,58 @@ class Utility(Cog, emoji=1268855253768339476):
             )
             boosts = f"<:booster:1268853959863570463> {ctx.guild.premium_subscription_count} Boosts ({boost_level})"
 
-            em = normal_embed(title=ctx.guild.name)
-            em.set_thumbnail(
-                url=(
-                    ctx.guild.icon.url
-                    if ctx.guild.icon
-                    else "https://logos-world.net/wp-content/uploads/2020/12/Discord-Logo.png"
-                )
-            )
-            em.set_footer(text=f"Created at: {formatted_date(ctx.guild.created_at)}")
-
+            description = ""
             if ctx.guild.owner is not None:
-                em.description = f"""
+                description = f"""
 <:owner:1268852819448823839> **Owner:** {ctx.guild.owner.mention} `[{ctx.guild.owner}]`
 <:description:1268877993862893618> **Description:** {ctx.guild.description if ctx.guild.description else "N/A"}
 <:id:1268872547915792487> **ID:** {ctx.guild.id}
 {f"<:image:1268878284775755841> **[Guild Icon]({ctx.guild.icon.url})**" if ctx.guild.icon else ""}
-    """
+                """.strip()
 
-            em.add_field(
-                name="Members",
-                value=(
+            fields = [
+                (
+                    "Members",
                     f"<:member:1268853618887622717> Total: {ctx.guild.member_count}\n"
                     f"<:members:1268853443968106547> Humans: {len([m for m in ctx.guild.members if not m.bot])}\n"
-                    f"<:bot:1268861825068564520> Bots: {sum(member.bot for member in ctx.guild.members)}"
+                    f"<:bot:1268861825068564520> Bots: {sum(member.bot for member in ctx.guild.members)}",
                 ),
-                inline=False,
-            )
-
-            em.add_field(
-                name="Channels",
-                value=(
+                (
+                    "Channels",
                     f"<:textchannel:1268867364183605248> Text: {len(ctx.guild.text_channels)}\n"
                     f"<:voicechannel:1268867352972234834> Voice: {len(ctx.guild.voice_channels)}\n"
-                    f"<:file:1268857634790838272> Categories: {len(ctx.guild.categories)}"
+                    f"<:file:1268857634790838272> Categories: {len(ctx.guild.categories)}",
                 ),
-                inline=False,
-            )
-
-            em.add_field(
-                name="<:member:1268853618887622717> Role Count",
-                value=len(ctx.guild.roles),
-                inline=False,
-            )
-            em.add_field(
-                name="<:emoji:1268867324195246133> Emoji Count",
-                value=len(ctx.guild.emojis),
-                inline=False,
-            )
-
-            em.add_field(
-                name="<:verified:985139472813412362> Verification level",
-                value=str(ctx.guild.verification_level).capitalize(),
-                inline=False,
-            )
-
-            em.add_field(
-                name="<:sparkle:1268870549879259210> Server Features",
-                value=(
+                ("<:member:1268853618887622717> Role Count", str(len(ctx.guild.roles))),
+                (
+                    "<:emoji:1268867324195246133> Emoji Count",
+                    str(len(ctx.guild.emojis)),
+                ),
+                (
+                    "<:verified:985139472813412362> Verification level",
+                    str(ctx.guild.verification_level).capitalize(),
+                ),
+                (
+                    "<:sparkle:1268870549879259210> Server Features",
                     f"{boosts}\n" + all_features
                     if boosts and features
-                    else f"{self.bot.no} None"
+                    else f"{self.bot.no} None",
                 ),
-                inline=False,
-            )
+            ]
 
-            await ctx.send(embed=em)
+            await ctx.send(
+                view=normal_view(
+                    title=ctx.guild.name,
+                    description=description or None,
+                    fields=fields,
+                    thumbnail_url=(
+                        ctx.guild.icon.url
+                        if ctx.guild.icon
+                        else "https://logos-world.net/wp-content/uploads/2020/12/Discord-Logo.png"
+                    ),
+                    footer=f"Created at: {formatted_date(ctx.guild.created_at)}",
+                )
+            )
 
 
 async def setup(bot: Lucent) -> None:

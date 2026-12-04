@@ -9,18 +9,19 @@ from __future__ import annotations
 import json
 from typing import Optional
 
+from discord import ui
 from discord.ext import commands
 from discord.ext.commands import Context
 
 from core.bot import Lucent
 from core.cog import Cog
-from utils.embed import (
-    ctx_embed,
-    embed_from_data,
-    green_embed,
-    orange_embed,
-    red_embed,
-    render_template_vars,
+from utils.container import (
+    container_from_data,
+    container_view,
+    green_view,
+    normal_view,
+    orange_view,
+    red_view,
 )
 
 
@@ -55,9 +56,9 @@ class Templates(Cog, emoji=1497265635183431770):
 
         if not rows:
             return await ctx.send(
-                embed=orange_embed(
+                view=orange_view(
                     description=(
-                        f"No embed templates yet.\n\n"
+                        f"{self.bot.no} No embed templates yet.\n\n"
                         f"**Create one:**\n"
                         f'`@Lucent template create "My Template" {{"title":"Hello","description":"World","color":5793266}}`\n\n'
                         f"**Supported fields:** `title` `description` `color` (int or `#hex`) "
@@ -74,8 +75,7 @@ class Templates(Cog, emoji=1497265635183431770):
             f"`#{r['id']}` **{r['name']}** — <t:{int(r['created_at'].timestamp())}:R>"
             for r in rows
         ]
-        em = await ctx_embed(
-            ctx,
+        view = normal_view(
             title="📋  Embed Templates",
             description=(
                 f"**{len(rows)}** template(s)\n\n"
@@ -83,7 +83,7 @@ class Templates(Cog, emoji=1497265635183431770):
                 + f"\n\nUse `@Lucent template preview <id>` to preview."
             ),
         )
-        await ctx.send(embed=em)
+        await ctx.send(view=view)
 
     @template.command(name="create")
     @commands.guild_only()
@@ -102,20 +102,20 @@ class Templates(Cog, emoji=1497265635183431770):
             data = json.loads(json_data)
         except json.JSONDecodeError as e:
             return await ctx.send(
-                embed=red_embed(description=f"{self.bot.no} Invalid JSON: `{e}`")
+                view=red_view(description=f"{self.bot.no} Invalid JSON: `{e}`")
             )
         if not isinstance(data, dict):
             return await ctx.send(
-                embed=red_embed(
+                view=red_view(
                     description=f"{self.bot.no} Template data must be a JSON object `{{}}`."
                 )
             )
         try:
-            embed_from_data(data)
+            container_from_data(data)
         except Exception as e:
             return await ctx.send(
-                embed=red_embed(
-                    description=f"{self.bot.no} Couldn't build embed from that data: `{e}`"
+                view=red_view(
+                    description=f"{self.bot.no} Couldn't build container from that data: `{e}`"
                 )
             )
 
@@ -127,7 +127,7 @@ class Templates(Cog, emoji=1497265635183431770):
             ctx.author.id,
         )
         await ctx.send(
-            embed=green_embed(
+            view=green_view(
                 description=(
                     f"{self.bot.yes} Template `#{row['id']}` **{name}** created!\n\n"
                     f"Preview: `@Lucent template preview {row['id']}`\n"
@@ -149,20 +149,20 @@ class Templates(Cog, emoji=1497265635183431770):
             data = json.loads(json_data)
         except json.JSONDecodeError as e:
             return await ctx.send(
-                embed=red_embed(description=f"{self.bot.no} Invalid JSON: `{e}`")
+                view=red_view(description=f"{self.bot.no} Invalid JSON: `{e}`")
             )
         if not isinstance(data, dict):
             return await ctx.send(
-                embed=red_embed(
+                view=red_view(
                     description=f"{self.bot.no} Template data must be a JSON object `{{}}`."
                 )
             )
         try:
-            embed_from_data(data)
+            container_from_data(data)
         except Exception as e:
             return await ctx.send(
-                embed=red_embed(
-                    description=f"{self.bot.no} Couldn't build embed from that data: `{e}`"
+                view=red_view(
+                    description=f"{self.bot.no} Couldn't build container from that data: `{e}`"
                 )
             )
 
@@ -174,13 +174,13 @@ class Templates(Cog, emoji=1497265635183431770):
         )
         if result == "UPDATE 0":
             return await ctx.send(
-                embed=red_embed(
+                view=red_view(
                     description=f"{self.bot.no} Template `#{template_id}` not found."
                 )
             )
         await ctx.send(
-            embed=green_embed(
-                description=f"{self.bot.yes} Template `#{template_id}` updated. Linked modules will use the new embed immediately."
+            view=green_view(
+                description=f"{self.bot.yes} Template `#{template_id}` updated. Linked modules will use the new template immediately."
             )
         )
 
@@ -199,15 +199,15 @@ class Templates(Cog, emoji=1497265635183431770):
         )
         if not row:
             return await ctx.send(
-                embed=red_embed(
+                view=red_view(
                     description=f"{self.bot.no} Template `#{template_id}` not found."
                 )
             )
         await ctx.send(
-            embed=green_embed(
+            view=green_view(
                 description=(
                     f"{self.bot.yes} Template `#{template_id}` (**{row['name']}**) deleted.\n"
-                    f"Linked modules will fall back to their default embeds."
+                    f"Linked modules will fall back to their default containers."
                 )
             )
         )
@@ -216,7 +216,7 @@ class Templates(Cog, emoji=1497265635183431770):
     @commands.guild_only()
     @commands.has_permissions(manage_guild=True)
     async def template_preview(self, ctx: Context, template_id: int):
-        """Preview a template embed with sample variable values."""
+        """Preview a template container with sample variable values."""
         if not ctx.guild or not self.bot.db:
             return
 
@@ -227,17 +227,8 @@ class Templates(Cog, emoji=1497265635183431770):
         )
         if not row or not row["data"]:
             return await ctx.send(
-                embed=red_embed(
+                view=red_view(
                     description=f"{self.bot.no} Template `#{template_id}` not found."
-                )
-            )
-
-        try:
-            em = embed_from_data(dict(row["data"]))
-        except Exception as e:
-            return await ctx.send(
-                embed=red_embed(
-                    description=f"{self.bot.no} Failed to render template: `{e}`"
                 )
             )
 
@@ -249,11 +240,22 @@ class Templates(Cog, emoji=1497265635183431770):
             "guild": ctx.guild.name,
             "guild.id": str(ctx.guild.id),
         }
-        render_template_vars(em, **preview_vars)
+        try:
+            container = container_from_data(dict(row["data"]), render_vars=preview_vars)
+        except Exception as e:
+            return await ctx.send(
+                view=red_view(
+                    description=f"{self.bot.no} Failed to render template: `{e}`"
+                )
+            )
 
         await ctx.send(
-            content=f"Preview of template `#{template_id}` **{row['name']}** (vars filled with your info):",
-            embed=em,
+            view=container_view(
+                ui.TextDisplay(
+                    f"Preview of template `#{template_id}` **{row['name']}** (vars filled with your info):"
+                ),
+                container,
+            )
         )
 
     @template.group(name="link", fallback="list")
@@ -261,16 +263,16 @@ class Templates(Cog, emoji=1497265635183431770):
     @commands.has_permissions(manage_guild=True)
     async def template_link(self, ctx: Context):
         """Link a template to a module. Run a subcommand for the target module."""
-        em = await ctx_embed(
-            ctx,
-            title="📋  Template Linking",
-            description=(
-                f"`@Lucent template link rolemenu <menu_id> [template_id]`\n"
-                f"`@Lucent template link ticket <panel_id> [template_id]`\n\n"
-                f"Omit `template_id` to unlink."
-            ),
+        await ctx.send(
+            view=normal_view(
+                title="📋  Template Linking",
+                description=(
+                    f"`@Lucent template link rolemenu <menu_id> [template_id]`\n"
+                    f"`@Lucent template link ticket <panel_id> [template_id]`\n\n"
+                    f"Omit `template_id` to unlink."
+                ),
+            )
         )
-        await ctx.send(embed=em)
 
     async def _validate_template(self, ctx: Context, template_id: int) -> bool:
         """Returns True if template_id belongs to this guild."""
@@ -283,7 +285,7 @@ class Templates(Cog, emoji=1497265635183431770):
         )
         if not exists:
             await ctx.send(
-                embed=red_embed(
+                view=red_view(
                     description=f"{self.bot.no} Template `#{template_id}` not found."
                 )
             )
@@ -309,7 +311,7 @@ class Templates(Cog, emoji=1497265635183431770):
         )
         if result == "UPDATE 0":
             return await ctx.send(
-                embed=red_embed(
+                view=red_view(
                     description=f"{self.bot.no} Role menu `#{menu_id}` not found."
                 )
             )
@@ -320,7 +322,7 @@ class Templates(Cog, emoji=1497265635183431770):
             f"linked template `#{template_id}`" if template_id else "unlinked template"
         )
         await ctx.send(
-            embed=green_embed(
+            view=green_view(
                 description=f"{self.bot.yes} Role menu `#{menu_id}` {verb}. Panel refreshed."
             )
         )
@@ -345,7 +347,7 @@ class Templates(Cog, emoji=1497265635183431770):
         )
         if result == "UPDATE 0":
             return await ctx.send(
-                embed=red_embed(
+                view=red_view(
                     description=f"{self.bot.no} Ticket panel `#{panel_id}` not found."
                 )
             )
@@ -353,7 +355,7 @@ class Templates(Cog, emoji=1497265635183431770):
             f"linked template `#{template_id}`" if template_id else "unlinked template"
         )
         await ctx.send(
-            embed=green_embed(
+            view=green_view(
                 description=f"{self.bot.yes} Ticket panel `#{panel_id}` {verb}."
             )
         )

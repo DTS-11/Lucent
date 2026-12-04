@@ -23,8 +23,16 @@ from services import get_logs, get_moderation, get_protection, get_tickets
 from services.logs import LOG_MODULES as _LOG_MODULES
 from services.moderation import WARN_ACTIONS, short_case_id
 from utils.config import ANTIHOIST_CHARS
+from utils.container import (
+    container_view,
+    green_view,
+    make_container,
+    normal_view,
+    orange_container,
+    orange_view,
+    red_view,
+)
 from utils.custom_checks import premium
-from utils.embed import ctx_embed, green_embed, orange_embed, red_embed
 from utils.ui import ConfirmationView, Paginator
 
 
@@ -133,7 +141,7 @@ class _TimeoutModal(discord.ui.Modal, title="Timeout member"):
         if error is not None:
             bot = cast(Lucent, interaction.client)
             await interaction.response.send_message(
-                embed=red_embed(description=f"{bot.no} {error}")
+                view=red_view(description=f"{bot.no} {error}")
             )
             return
         await interaction.response.defer(thinking=True)
@@ -251,7 +259,7 @@ class Mod(Cog, emoji=1268851270136107048):
         self.clear_log_config_cache(ctx.guild.id)
 
         await ctx.send(
-            embed=green_embed(
+            view=green_view(
                 description=f"{self.bot.yes} Guild logs channel set to {channel.mention}\nDefault logging config set to `all`. Use `@Lucent logs <modules>` to change it."
             )
         )
@@ -286,21 +294,22 @@ class Mod(Cog, emoji=1268851270136107048):
             enabled, removed = await self.log_service.set_modules(ctx.guild.id, modules)
         except ValueError as exc:
             return await ctx.send(
-                embed=red_embed(
+                view=red_view(
                     title=f"{self.bot.no} Invalid Module",
                     description=f"{exc}\n\nAvailable modules: {', '.join(_LOG_MODULES)}",
                 )
             )
         self.clear_log_config_cache(ctx.guild.id)
 
-        confirmation_em = green_embed(
-            description=f"{self.bot.yes} Logging enabled for: {', '.join(enabled)}."
+        await ctx.send(
+            view=green_view(
+                description=f"{self.bot.yes} Logging enabled for: {', '.join(enabled)}."
+            )
         )
-        await ctx.send(embed=confirmation_em)
 
         if removed:
             await ctx.send(
-                embed=green_embed(
+                view=green_view(
                     description=f"{self.bot.yes} Logging disabled for: {', '.join(removed)}."
                 )
             )
@@ -379,8 +388,8 @@ class Mod(Cog, emoji=1268851270136107048):
             def check_enabled(val):
                 return f"{self.bot.yes} Enabled" if val else f"{self.bot.no} Disabled"
 
-            stats_em = await ctx_embed(
-                ctx,
+            thumb = guild.icon.url if guild.icon else None
+            stats_c = make_container(
                 title="📊 Server Insights",
                 description=(
                     f"**{guild.name}**\n\n"
@@ -391,12 +400,11 @@ class Mod(Cog, emoji=1268851270136107048):
                     f"<:danger:1268855303768903733> **Warnings:** `{warning_count}`\n"
                     f"<:star:1268881885480620075> **Starboard:** `{starboard_count}`"
                 ),
+                thumbnail_url=thumb,
                 timestamp=True,
             )
-            stats_em.set_thumbnail(url=guild.icon.url if guild.icon else None)
 
-            mod_em = await ctx_embed(
-                ctx,
+            mod_c = make_container(
                 title="<:certified_mod_badge:1268876753883889706> Moderation Insights",
                 description=(
                     f"**Most Warned Users**\n"
@@ -405,12 +413,11 @@ class Mod(Cog, emoji=1268851270136107048):
                     f"{'- ' + chr(10) + '- '.join(mods_lines) if mods_lines else '`None`'}\n\n"
                     f"⚡ AutoMod triggers • Check logs for details"
                 ),
+                thumbnail_url=thumb,
                 timestamp=True,
             )
-            mod_em.set_thumbnail(url=guild.icon.url if guild.icon else None)
 
-            ticket_em = await ctx_embed(
-                ctx,
+            ticket_c = make_container(
                 title="<:ticketbadge:1268879389324611595> Ticket Analytics",
                 description=(
                     f"**Stats**\n"
@@ -421,12 +428,11 @@ class Mod(Cog, emoji=1268851270136107048):
                     f"<:squaredstaff:1268863165542961172> **Staff Leaderboard**\n"
                     f"{'- ' + chr(10) + '- '.join(staff_lines) if staff_lines else '`None`'}"
                 ),
+                thumbnail_url=thumb,
                 timestamp=True,
             )
-            ticket_em.set_thumbnail(url=guild.icon.url if guild.icon else None)
 
-            config_em = await ctx_embed(
-                ctx,
+            config_c = make_container(
                 title="<:discordcog:1497265278550016110> Configuration Status",
                 description=(
                     f"<:wrench:1268855253768339476> **AutoMod:** {check_enabled(automod_config)}\n"
@@ -434,9 +440,9 @@ class Mod(Cog, emoji=1268851270136107048):
                     f"<:logs:1497265635183431770> **Logs:** {check_enabled(logs_channel_set)}\n"
                     f"<:ticketbadge:1268879389324611595> **Tickets:** {self.bot.yes} Enabled"
                 ),
+                thumbnail_url=thumb,
                 timestamp=True,
             )
-            config_em.set_thumbnail(url=guild.icon.url if guild.icon else None)
 
             workflow_total = (
                 await db.fetchval(
@@ -462,27 +468,21 @@ class Mod(Cog, emoji=1268851270136107048):
                 else "`None`"
             )
 
-            workflow_em = await ctx_embed(
-                ctx,
+            workflow_c = make_container(
                 title="⚡ Workflow Analytics",
+                fields=[
+                    (
+                        "Workflows",
+                        f"`{workflow_active}` active / `{workflow_total}` total\n"
+                        f"Top trigger: {top_trigger_str}",
+                    )
+                ],
+                thumbnail_url=thumb,
                 timestamp=True,
             )
-            workflow_em.set_thumbnail(url=guild.icon.url if guild.icon else None)
-            workflow_em.add_field(
-                name="Workflows",
-                value=(
-                    f"`{workflow_active}` active / `{workflow_total}` total\n"
-                    f"Top trigger: {top_trigger_str}"
-                ),
-                inline=False,
-            )
 
-            embeds = [stats_em, mod_em, ticket_em, config_em, workflow_em]
-            for i, em in enumerate(embeds, 1):
-                em.set_footer(text=f"Page {i}/{len(embeds)}")
-
-            paginator = Paginator(ctx, embeds)
-            await ctx.send(embed=stats_em, view=paginator)
+            paginator = Paginator(ctx, [stats_c, mod_c, ticket_c, config_c, workflow_c])
+            await ctx.send(view=paginator)
 
     async def _prune(self, ctx: Context, days: int, roles: str = ""):
         """Kicks inactive members. Roles are space/comma separated mentions or IDs."""
@@ -493,31 +493,32 @@ class Mod(Cog, emoji=1268851270136107048):
         parsed_roles = self._parse_roles(ctx, roles)
         if parsed_roles is None:
             return await ctx.send(
-                embed=red_embed(description=f"{self.bot.no} Invalid role provided.")
+                view=red_view(description=f"{self.bot.no} Invalid role provided.")
             )
 
         if ctx.interaction is not None:
             await ctx.defer()
 
         reason = f"Prune members initiated by {ctx.author}"
-        confirm = ConfirmationView(ctx, 60)
         est_pruned = await ctx.guild.estimate_pruned_members(
             days=days, roles=parsed_roles
         )
-        msg = await ctx.send(
-            embed=orange_embed(
+        confirm = ConfirmationView(
+            ctx,
+            60,
+            container=orange_container(
                 description=f"<:warning:1268855244033363968> Are you sure that you want to prune **{est_pruned}** members?"
             ),
-            view=confirm,
         )
+        msg = await ctx.send(view=confirm)
         await confirm.wait()
 
         if not confirm.value:
-            return await ctx.send(
-                embed=red_embed(description="Aborted pruning members.")
+            return await msg.edit(
+                view=red_view(description=f"{self.bot.no} Aborted pruning members.")
             )
         await msg.delete()
-        m = await ctx.send(embed=orange_embed(description="Pruning members..."))
+        m = await ctx.send(view=orange_view(description="Pruning members..."))
 
         try:
             await ctx.guild.prune_members(
@@ -526,14 +527,12 @@ class Mod(Cog, emoji=1268851270136107048):
 
         except discord.HTTPException:
             await m.edit(
-                embed=red_embed(description=f"{self.bot.no} Failed to prune members.")
+                view=red_view(description=f"{self.bot.no} Failed to prune members.")
             )
 
         else:
             await m.edit(
-                embed=green_embed(
-                    description=f"{self.bot.yes} Members have been pruned."
-                )
+                view=green_view(description=f"{self.bot.yes} Members have been pruned.")
             )
 
     async def _modnick(self, ctx: Context, member: discord.Member):
@@ -543,14 +542,14 @@ class Mod(Cog, emoji=1268851270136107048):
             nick = f"Moderated Nickname {uuid.uuid4()}"[:24]
             await member.edit(nick=nick)
             await ctx.send(
-                embed=green_embed(
+                view=green_view(
                     description=f"{self.bot.yes} Nickname changed to `{nick}`"
                 )
             )
 
         except discord.HTTPException:
             await ctx.send(
-                embed=red_embed(description=f"{self.bot.no} Something went wrong.")
+                view=red_view(description=f"{self.bot.no} Something went wrong.")
             )
 
     async def _setnick(self, ctx: Context, member: discord.Member, *, nick: str):
@@ -559,14 +558,14 @@ class Mod(Cog, emoji=1268851270136107048):
         try:
             await member.edit(nick=nick)
             await ctx.send(
-                embed=green_embed(
+                view=green_view(
                     description=f"{self.bot.yes} Nickname for {member.name} was changed to {member.mention}"
                 )
             )
 
         except discord.HTTPException:
             await ctx.send(
-                embed=red_embed(description=f"{self.bot.no} Something went wrong.")
+                view=red_view(description=f"{self.bot.no} Something went wrong.")
             )
 
     async def _decancer(self, ctx: Context, member: discord.Member):
@@ -584,21 +583,21 @@ class Mod(Cog, emoji=1268851270136107048):
                     reason=f"Decancered member (req. by: {ctx.author}).",
                 )
                 await ctx.send(
-                    embed=green_embed(
+                    view=green_view(
                         description=f"{self.bot.yes} Successfully decancered {member.mention}"
                     )
                 )
 
             if ANTIHOIST_CHARS not in member.display_name[0]:
                 await ctx.send(
-                    embed=red_embed(
+                    view=red_view(
                         description=f"{self.bot.no} No special characters found."
                     )
                 )
 
         except discord.HTTPException:
             await ctx.send(
-                embed=red_embed(description=f"{self.bot.no} Something went wrong.")
+                view=red_view(description=f"{self.bot.no} Something went wrong.")
             )
 
     async def _slowmode(self, ctx: Context, seconds: Optional[int] = None):
@@ -609,7 +608,9 @@ class Mod(Cog, emoji=1268851270136107048):
 
         if isinstance(ctx.channel, discord.DMChannel):
             return await ctx.send(
-                embed=red_embed(description="Slow-mode cannot be checked/added.")
+                view=red_view(
+                    description=f"{self.bot.no} Slow-mode cannot be checked/added."
+                )
             )
 
         if isinstance(
@@ -624,22 +625,21 @@ class Mod(Cog, emoji=1268851270136107048):
             if seconds is None:
                 seconds = ctx.channel.slowmode_delay
                 return await ctx.send(
-                    embed=await ctx_embed(
-                        ctx,
-                        description=f"The slowmode in this channel is `{seconds}` seconds",
+                    view=normal_view(
+                        description=f"The slowmode in this channel is `{seconds}` seconds"
                     )
                 )
 
             elif seconds < 0:
                 return await ctx.send(
-                    embed=red_embed(
+                    view=red_view(
                         description=f"{self.bot.no} Slowmode must be a positive number"
                     )
                 )
 
             await ctx.channel.edit(slowmode_delay=seconds)
             await ctx.send(
-                embed=green_embed(
+                view=green_view(
                     description=f"{self.bot.yes} Slow-mode in this channel has been set to {f'`{seconds}` seconds.' if seconds != 0 else 'none. Chat goes brrrr...'}"
                 )
             )
@@ -675,7 +675,7 @@ class Mod(Cog, emoji=1268851270136107048):
                 if ctx.interaction is None:
                     await ctx.message.add_reaction("🔒")
                 await ctx.send(
-                    embed=green_embed(
+                    view=green_view(
                         title="🔒 Locked",
                         description=f"{self.bot.yes} Channel has been locked for {role.mention}",
                         timestamp=True,
@@ -684,7 +684,7 @@ class Mod(Cog, emoji=1268851270136107048):
 
             else:
                 await ctx.send(
-                    embed=red_embed(
+                    view=red_view(
                         description=f"{self.bot.no} This command can only be used on text channels."
                     )
                 )
@@ -700,24 +700,25 @@ class Mod(Cog, emoji=1268851270136107048):
             reason = f"Action done by {ctx.author}"
             if ctx.interaction is not None:
                 await ctx.defer()
-            confirm = ConfirmationView(ctx, 60)
-            msg = await ctx.send(
-                embed=orange_embed(
+            confirm = ConfirmationView(
+                ctx,
+                60,
+                container=orange_container(
                     description="<:warning:1268855244033363968> Are you sure you want to lock the server?"
                 ),
-                view=confirm,
             )
+            msg = await ctx.send(view=confirm)
             await confirm.wait()
 
             if not confirm.value:
-                return await ctx.send(
-                    embed=red_embed(
+                return await msg.edit(
+                    view=red_view(
                         description=f"{self.bot.no} Aborted lockdown process."
                     )
                 )
             await msg.delete()
             m = await ctx.send(
-                embed=orange_embed(description="Server lockdown initiated...")
+                view=orange_view(description="Server lockdown initiated...")
             )
 
             for tc in ctx.guild.text_channels:
@@ -730,21 +731,15 @@ class Mod(Cog, emoji=1268851270136107048):
                     role, connect=False, speak=False, reason=reason
                 )
 
-            em = green_embed(
-                title="🔒 Server Locked",
-                description="The server has been locked by a staff member. You are **not timed out**.",
-                timestamp=True,
+            await m.edit(
+                view=green_view(
+                    title="🔒 Server Locked",
+                    description=f"{self.bot.yes} The server has been locked by a staff member. You are **not timed out**.",
+                    header=f"-# {ctx.author}",
+                    footer=ctx.guild.name,
+                    timestamp=True,
+                )
             )
-            em.set_author(
-                name=ctx.author,
-                url=ctx.author.avatar.url if ctx.author.avatar else None,
-            )
-            em.set_footer(
-                text=ctx.guild.name,
-                icon_url=ctx.guild.icon.url if ctx.guild.icon else None,
-            )
-
-            await m.edit(embed=em)
 
     async def _unlock_group(self, ctx: Context):
         """Unlock management commands."""
@@ -777,7 +772,7 @@ class Mod(Cog, emoji=1268851270136107048):
                 if ctx.interaction is None:
                     await ctx.message.add_reaction("🔓")
                 await ctx.send(
-                    embed=green_embed(
+                    view=green_view(
                         title="🔓 Unlocked",
                         description=f"{self.bot.yes} Channel has been unlocked for {role.mention}",
                         timestamp=True,
@@ -786,7 +781,7 @@ class Mod(Cog, emoji=1268851270136107048):
 
             else:
                 await ctx.send(
-                    embed=red_embed(
+                    view=red_view(
                         description=f"{self.bot.no} This command can only be used on text channels."
                     )
                 )
@@ -802,24 +797,23 @@ class Mod(Cog, emoji=1268851270136107048):
             reason = f"Action done by {ctx.author}"
             if ctx.interaction is not None:
                 await ctx.defer()
-            confirm = ConfirmationView(ctx, 60)
-            msg = await ctx.send(
-                embed=orange_embed(
+            confirm = ConfirmationView(
+                ctx,
+                60,
+                container=orange_container(
                     description="<:warning:1268855244033363968> Are you sure you want to unlock the server?"
                 ),
-                view=confirm,
             )
+            msg = await ctx.send(view=confirm)
             await confirm.wait()
 
             if not confirm.value:
-                return await ctx.send(
-                    embed=red_embed(
-                        description=f"{self.bot.no} Aborted unlock process."
-                    )
+                return await msg.edit(
+                    view=red_view(description=f"{self.bot.no} Aborted unlock process.")
                 )
             await msg.delete()
             m = await ctx.send(
-                embed=orange_embed(description="Server unlock initiated...")
+                view=orange_view(description="Server unlock initiated...")
             )
 
             for tc in ctx.guild.text_channels:
@@ -834,21 +828,15 @@ class Mod(Cog, emoji=1268851270136107048):
             for vc in ctx.guild.voice_channels:
                 await vc.set_permissions(role, connect=True, speak=True, reason=reason)
 
-            em = green_embed(
-                title="🔓 Server Unlocked",
-                description="The server has been unlocked.",
-                timestamp=True,
+            await m.edit(
+                view=green_view(
+                    title="🔓 Server Unlocked",
+                    description=f"{self.bot.yes} The server has been unlocked.",
+                    header=f"-# {ctx.author}",
+                    footer=ctx.guild.name,
+                    timestamp=True,
+                )
             )
-            em.set_author(
-                name=ctx.author,
-                url=ctx.author.avatar.url if ctx.author.avatar else None,
-            )
-            em.set_footer(
-                text=ctx.guild.name,
-                icon_url=ctx.guild.icon.url if ctx.guild.icon else None,
-            )
-
-            await m.edit(embed=em)
 
     async def _hide(
         self,
@@ -872,7 +860,7 @@ class Mod(Cog, emoji=1268851270136107048):
 
                 await channel.set_permissions(role, overwrite=overwrite)
                 await ctx.send(
-                    embed=green_embed(
+                    view=green_view(
                         title="🔓 Hidden",
                         description=f"{self.bot.yes} Channel has been hidden from {role.mention}",
                         timestamp=True,
@@ -881,7 +869,7 @@ class Mod(Cog, emoji=1268851270136107048):
 
             else:
                 await ctx.send(
-                    embed=red_embed(
+                    view=red_view(
                         description=f"{self.bot.no} This command can only be used on text channels."
                     )
                 )
@@ -907,7 +895,7 @@ class Mod(Cog, emoji=1268851270136107048):
 
                 await channel.set_permissions(role, overwrite=overwrite)
                 await ctx.send(
-                    embed=green_embed(
+                    view=green_view(
                         title="🔓 Exposed",
                         description=f"{self.bot.yes} Channel has been exposed to {role.mention}",
                         timestamp=True,
@@ -916,7 +904,7 @@ class Mod(Cog, emoji=1268851270136107048):
 
             else:
                 await ctx.send(
-                    embed=red_embed(
+                    view=red_view(
                         description=f"{self.bot.no} This command can only be used on text channels."
                     )
                 )
@@ -929,21 +917,19 @@ class Mod(Cog, emoji=1268851270136107048):
 
         if isinstance(ctx.channel, discord.DMChannel):
             return await ctx.send(
-                embed=red_embed(
-                    description=f"{self.bot.no} Messages cannot be cleared."
-                )
+                view=red_view(description=f"{self.bot.no} Messages cannot be cleared.")
             )
 
         if amount > 100:
             return await ctx.send(
-                embed=red_embed(
+                view=red_view(
                     description=f"{self.bot.no} I can only purge 100 messages at a time."
                 )
             )
 
         elif amount <= 0:
             return await ctx.send(
-                embed=red_embed(
+                view=red_view(
                     description=f"{self.bot.no} Purge amount must be a positive number."
                 )
             )
@@ -962,14 +948,14 @@ class Mod(Cog, emoji=1268851270136107048):
             ):
                 deleted = await ctx.channel.purge(limit=amount)
                 await ctx.send(
-                    embed=green_embed(
+                    view=green_view(
                         description=f"{self.bot.yes} {len(deleted)} messages cleared by {ctx.author.mention}"
                     ),
                     delete_after=2.5,
                 )
             else:
                 await ctx.send(
-                    embed=red_embed(
+                    view=red_view(
                         description=f"{self.bot.no} This command is not supported in this channel type."
                     )
                 )
@@ -985,19 +971,19 @@ class Mod(Cog, emoji=1268851270136107048):
 
         if isinstance(ctx.channel, discord.DMChannel):
             return await ctx.send(
-                embed=red_embed(description=f"{self.bot.no} Cannot clear messages.")
+                view=red_view(description=f"{self.bot.no} Cannot clear messages.")
             )
 
         if amount <= 0:
             return await ctx.send(
-                embed=red_embed(
+                view=red_view(
                     description=f"{self.bot.no} Cleanup amount must be greater than zero."
                 )
             )
 
         if amount > 100:
             return await ctx.send(
-                embed=red_embed(
+                view=red_view(
                     description=f"{self.bot.no} I can only clear upto 100 messages at a time."
                 )
             )
@@ -1014,14 +1000,14 @@ class Mod(Cog, emoji=1268851270136107048):
             ):
                 deleted = await ctx.channel.purge(limit=amount, check=is_bot)
                 await ctx.send(
-                    embed=green_embed(
+                    view=green_view(
                         description=f"{self.bot.yes} {len(deleted)} bot messages cleared by {ctx.author.mention}"
                     ),
                     delete_after=2.5,
                 )
             else:
                 await ctx.send(
-                    embed=red_embed(
+                    view=red_view(
                         description=f"{self.bot.no} This command is not supported in this channel type."
                     )
                 )
@@ -1036,7 +1022,7 @@ class Mod(Cog, emoji=1268851270136107048):
                 ctx.guild.id, member.id, ctx.author.id, "kick", reason=reason
             )
         await ctx.send(
-            embed=green_embed(description=f"{self.bot.yes} Kicked {member.mention}")
+            view=green_view(description=f"{self.bot.yes} Kicked {member.mention}")
         )
 
     async def _masskick(
@@ -1055,7 +1041,7 @@ class Mod(Cog, emoji=1268851270136107048):
         targets = self._parse_members(ctx, members)
         if not targets:
             return await ctx.send(
-                embed=red_embed(
+                view=red_view(
                     description=f"{self.bot.no} One or more required arguments are missing."
                 )
             )
@@ -1068,9 +1054,7 @@ class Mod(Cog, emoji=1268851270136107048):
                     ctx.guild.id, member.id, ctx.author.id, "kick", reason=reason
                 )
         await ctx.send(
-            embed=green_embed(
-                description=f"{self.bot.yes} Kicked {len(targets)} members"
-            )
+            view=green_view(description=f"{self.bot.yes} Kicked {len(targets)} members")
         )
 
     async def _ban(self, ctx: Context, member: str, *, reason: str | None):
@@ -1087,7 +1071,7 @@ class Mod(Cog, emoji=1268851270136107048):
         ids = self._extract_ids(member)
         if not ids:
             return await ctx.send(
-                embed=red_embed(
+                view=red_view(
                     description=f"{self.bot.no} Could not resolve a member mention or user ID."
                 )
             )
@@ -1100,7 +1084,7 @@ class Mod(Cog, emoji=1268851270136107048):
                 ctx.guild.id, user_id, ctx.author.id, "ban", reason=reason
             )
             await ctx.send(
-                embed=green_embed(description=f"{self.bot.yes} Banned {target.mention}")
+                view=green_view(description=f"{self.bot.yes} Banned {target.mention}")
             )
         else:
             await ctx.guild.ban(discord.Object(id=user_id), reason=f"{reason}")
@@ -1113,7 +1097,7 @@ class Mod(Cog, emoji=1268851270136107048):
                 user = None
             display = str(user) if user is not None else f"<@{user_id}>"
             await ctx.send(
-                embed=green_embed(description=f"{self.bot.yes} Banned {display}")
+                view=green_view(description=f"{self.bot.yes} Banned {display}")
             )
 
     async def _banlist(self, ctx: Context):
@@ -1124,44 +1108,53 @@ class Mod(Cog, emoji=1268851270136107048):
 
         try:
             banned_users = []
-            embeds = []
+            containers = []
 
             async for ban_entry in ctx.guild.bans(limit=None):
                 banned_users.append(f"{ban_entry.user} (ID: {ban_entry.user.id})")
 
             if not banned_users:
                 return await ctx.send(
-                    embed=red_embed(
-                        title="Banned Users",
+                    view=red_view(
+                        title=f"{self.bot.no} Banned Users",
                         description="There are no banned users in this server.",
                         timestamp=True,
                     )
                 )
 
             for i in range(0, len(banned_users), 10):
-                em = await ctx_embed(
-                    ctx,
-                    title="Banned Users",
-                    description="- " + "\n- ".join(banned_users[i : i + 10]),
-                    timestamp=True,
+                containers.append(
+                    make_container(
+                        title="Banned Users",
+                        description="- " + "\n- ".join(banned_users[i : i + 10]),
+                        timestamp=True,
+                    )
                 )
-                em.set_footer(
-                    text=f"Page {len(embeds) + 1}/{-(-len(banned_users) // 10)}",
-                )
-                embeds.append(em)
 
-            if len(embeds) == 1:
-                return await ctx.send(embed=embeds[0])
+            if len(containers) == 1:
+                return await ctx.send(view=container_view(containers[0]))
             else:
-                paginator = Paginator(ctx, embeds)
-                return await ctx.send(embed=embeds[0], view=paginator)
+                paginator = Paginator(ctx, containers)
+                return await ctx.send(view=paginator)
 
         except discord.Forbidden:
-            await ctx.send("I don't have permission to view the ban list.")
+            await ctx.send(
+                view=red_view(
+                    description=f"{self.bot.no} I don't have permission to view the ban list."
+                )
+            )
         except discord.HTTPException as e:
-            await ctx.send(f"An error occurred while fetching the ban list: {str(e)}")
+            await ctx.send(
+                view=red_view(
+                    description=f"{self.bot.no} An error occurred while fetching the ban list: {str(e)}"
+                )
+            )
         except Exception as e:
-            await ctx.send(f"An unexpected error occurred: {str(e)}")
+            await ctx.send(
+                view=red_view(
+                    description=f"{self.bot.no} An unexpected error occurred: {str(e)}"
+                )
+            )
 
     async def _massban(
         self,
@@ -1179,7 +1172,7 @@ class Mod(Cog, emoji=1268851270136107048):
         targets = self._parse_members(ctx, members)
         if not targets:
             return await ctx.send(
-                embed=red_embed(
+                view=red_view(
                     description=f"{self.bot.no} One or more required arguments are missing."
                 )
             )
@@ -1192,7 +1185,7 @@ class Mod(Cog, emoji=1268851270136107048):
                     ctx.guild.id, target.id, ctx.author.id, "ban", reason=audit
                 )
             await ctx.send(
-                embed=green_embed(description=f"{self.bot.yes} Banned {target}")
+                view=green_view(description=f"{self.bot.yes} Banned {target}")
             )
 
     async def _softban(
@@ -1220,7 +1213,7 @@ class Mod(Cog, emoji=1268851270136107048):
             metadata={"softban": True},
         )
         await ctx.send(
-            embed=green_embed(
+            view=green_view(
                 description=f"{self.bot.yes} Sucessfully soft-banned {member.mention}."
             )
         )
@@ -1237,12 +1230,12 @@ class Mod(Cog, emoji=1268851270136107048):
                     ctx.guild.id, id, ctx.author.id, "unban", reason=reason
                 )
                 await ctx.send(
-                    embed=green_embed(description=f"{self.bot.yes} Unbanned {user}")
+                    view=green_view(description=f"{self.bot.yes} Unbanned {user}")
                 )
 
         except discord.NotFound:
             await ctx.send(
-                embed=red_embed(
+                view=red_view(
                     description=f"{self.bot.no} Not a valid previously banned member or the member could not be found."
                 )
             )
@@ -1264,7 +1257,7 @@ class Mod(Cog, emoji=1268851270136107048):
         reason = reason or f"Action done by {ctx.author}"
         _, error = _validate_duration(duration)
         if error is not None:
-            return await ctx.send(embed=red_embed(description=f"{self.bot.no} {error}"))
+            return await ctx.send(view=red_view(description=f"{self.bot.no} {error}"))
         humanly_duration = humanfriendly.parse_timespan(duration)
 
         await member.timeout(
@@ -1281,7 +1274,7 @@ class Mod(Cog, emoji=1268851270136107048):
                 duration_seconds=int(humanly_duration),
             )
         await ctx.send(
-            embed=green_embed(
+            view=green_view(
                 description=f"{self.bot.yes} {member.mention} has been timed out for {duration}."
             )
         )
@@ -1301,7 +1294,7 @@ class Mod(Cog, emoji=1268851270136107048):
                 action_types=("timeout",),
             )
         await ctx.send(
-            embed=green_embed(
+            view=green_view(
                 description=f"{self.bot.yes} {member.mention} has been removed from timeout!"
             )
         )
@@ -1312,15 +1305,15 @@ class Mod(Cog, emoji=1268851270136107048):
         if role not in user.roles:
             await user.add_roles(role)
             await ctx.send(
-                embed=green_embed(
+                view=green_view(
                     description=f"{self.bot.yes} Successfully added {role.mention} to {user.mention}"
                 )
             )
 
         else:
             await ctx.send(
-                embed=await ctx_embed(
-                    ctx, description=f"{user.mention} already has {role.mention} role."
+                view=orange_view(
+                    description=f"{self.bot.no} {user.mention} already has {role.mention} role."
                 )
             )
 
@@ -1332,15 +1325,14 @@ class Mod(Cog, emoji=1268851270136107048):
         if role in user.roles:
             await user.remove_roles(role)
             await ctx.send(
-                embed=green_embed(
+                view=green_view(
                     description=f"{self.bot.yes} Successfully removed {role.mention} from {user.mention}"
                 )
             )
         else:
             await ctx.send(
-                embed=await ctx_embed(
-                    ctx,
-                    description=f"{user.mention} does not have {role.mention} role.",
+                view=orange_view(
+                    description=f"{self.bot.no} {user.mention} does not have {role.mention} role."
                 )
             )
 
@@ -1351,7 +1343,7 @@ class Mod(Cog, emoji=1268851270136107048):
 
         if role.position >= ctx.guild.me.top_role.position:
             return await ctx.send(
-                embed=red_embed(
+                view=red_view(
                     description=f"{self.bot.no} You can't clone a role that is above the highest role in the server."
                 )
             )
@@ -1366,7 +1358,7 @@ class Mod(Cog, emoji=1268851270136107048):
         )
 
         await ctx.send(
-            embed=green_embed(
+            view=green_view(
                 description=f"{self.bot.yes} Role **{new_role.mention}** cloned successfully!"
             )
         )
@@ -1390,7 +1382,7 @@ class Mod(Cog, emoji=1268851270136107048):
                 )
                 if not callable(named):
                     return await ctx.send(
-                        embed=red_embed(
+                        view=red_view(
                             description=f"{self.bot.no} Invalid color: `{color}`."
                         )
                     )
@@ -1404,7 +1396,7 @@ class Mod(Cog, emoji=1268851270136107048):
                 hoist=hoist,
             )
             await ctx.send(
-                embed=green_embed(
+                view=green_view(
                     description=f"{self.bot.yes} Role created successfully!"
                 )
             )
@@ -1416,7 +1408,7 @@ class Mod(Cog, emoji=1268851270136107048):
             if role in ctx.guild.roles:
                 await role.delete()
                 await ctx.send(
-                    embed=green_embed(
+                    view=green_view(
                         description=f"{self.bot.yes} Role deleted successfully!"
                     )
                 )
@@ -1426,38 +1418,36 @@ class Mod(Cog, emoji=1268851270136107048):
 
         if ctx.guild is not None:
             roles = sorted(ctx.guild.roles, key=lambda x: x.position, reverse=True)
-            embeds = []
+            containers = []
 
             chunk_size = 10
             role_chunks = [
                 roles[i : i + chunk_size] for i in range(0, len(roles), chunk_size)
             ]
 
-            for i, chunk in enumerate(role_chunks, 1):
+            for chunk in role_chunks:
                 description = "\n\n".join(
                     [f"{role.mention} `({role.id})` • {role.name}" for role in chunk]
                 )
-                embeds.append(
-                    (
-                        await ctx_embed(
-                            ctx,
-                            title=f"{ctx.guild.name} Roles ({len(roles)})",
-                            description=description,
-                            timestamp=True,
-                        )
+                containers.append(
+                    make_container(
+                        title=f"{ctx.guild.name} Roles ({len(roles)})",
+                        description=description,
+                        thumbnail_url=ctx.guild.icon.url if ctx.guild.icon else None,
+                        timestamp=True,
                     )
-                    .set_thumbnail(url=ctx.guild.icon.url)  # type: ignore
-                    .set_footer(text=f"Page {i}/{len(role_chunks)}")
                 )
 
-            if not embeds:
-                return await ctx.send("No roles to display.")
+            if not containers:
+                return await ctx.send(
+                    view=orange_view(description=f"{self.bot.no} No roles to display.")
+                )
 
-            if len(embeds) == 1:
-                return await ctx.send(embed=embeds[0])
+            if len(containers) == 1:
+                return await ctx.send(view=container_view(containers[0]))
             else:
-                view = Paginator(ctx, embeds)
-                return await ctx.send(embed=embeds[0], view=view)
+                view = Paginator(ctx, containers)
+                return await ctx.send(view=view)
 
     async def _create_channel(self, ctx: Context, name: str):
         """Creates a new channel."""
@@ -1465,7 +1455,7 @@ class Mod(Cog, emoji=1268851270136107048):
         if ctx.guild is not None:
             await ctx.guild.create_text_channel(name)
             await ctx.send(
-                embed=green_embed(
+                view=green_view(
                     description=f"{self.bot.yes} Channel created successfully!"
                 )
             )
@@ -1475,9 +1465,7 @@ class Mod(Cog, emoji=1268851270136107048):
 
         await channel.delete()
         await ctx.send(
-            embed=green_embed(
-                description=f"{self.bot.yes} Channel deleted successfully!"
-            )
+            view=green_view(description=f"{self.bot.yes} Channel deleted successfully!")
         )
 
     async def _channel_list(self, ctx: Context):
@@ -1489,7 +1477,7 @@ class Mod(Cog, emoji=1268851270136107048):
                 for channel in ctx.guild.channels
                 if not isinstance(channel, discord.CategoryChannel)
             ]
-            embeds = []
+            containers = []
 
             channels_by_category = {}
             channels_without_category = []
@@ -1506,6 +1494,7 @@ class Mod(Cog, emoji=1268851270136107048):
                 else:
                     channels_without_category.append(channel)
 
+            thumb = ctx.guild.icon.url if ctx.guild.icon else None
             if channels_without_category:
                 description = "".join(
                     [
@@ -1514,25 +1503,16 @@ class Mod(Cog, emoji=1268851270136107048):
                     ]
                 )
 
-                embeds.append(
-                    (
-                        await ctx_embed(
-                            ctx,
-                            title=f"{ctx.guild.name} Channels ({len(channels)})",
-                            description=description,
-                            timestamp=True,
-                        )
+                containers.append(
+                    make_container(
+                        title=f"{ctx.guild.name} Channels ({len(channels)})",
+                        description=description,
+                        thumbnail_url=thumb,
+                        timestamp=True,
                     )
-                    .set_thumbnail(url=ctx.guild.icon.url)  # type: ignore
-                    .set_footer(text=f"Page 1/{len(channels_by_category) + 1}")
                 )
 
-            total_category_pages = len(channels_by_category)
-            category_page_count = 1 if channels_without_category else 0
-
-            for i, category_info in enumerate(
-                channels_by_category.values(), category_page_count + 1
-            ):
+            for category_info in channels_by_category.values():
                 category = category_info["category"]
                 category_name = category.name if category else "No category"
                 category_id = category.id if category else "No category"
@@ -1544,27 +1524,27 @@ class Mod(Cog, emoji=1268851270136107048):
                     ]
                 )
 
-                embeds.append(
-                    (
-                        await ctx_embed(
-                            ctx,
-                            title=f"{ctx.guild.name} Channels ({len(channels)})",
-                            description=description,
-                            timestamp=True,
-                        )
+                containers.append(
+                    make_container(
+                        title=f"{ctx.guild.name} Channels ({len(channels)})",
+                        description=description,
+                        thumbnail_url=thumb,
+                        timestamp=True,
                     )
-                    .set_thumbnail(url=ctx.guild.icon.url)  # type: ignore
-                    .set_footer(text=f"Page {i}/{total_category_pages + 1}")
                 )
 
-            if not embeds:
-                return await ctx.send("No channels to display.")
+            if not containers:
+                return await ctx.send(
+                    view=orange_view(
+                        description=f"{self.bot.no} No channels to display."
+                    )
+                )
 
-            if len(embeds) == 1:
-                return await ctx.send(embed=embeds[0])
+            if len(containers) == 1:
+                return await ctx.send(view=container_view(containers[0]))
             else:
-                view = Paginator(ctx, embeds)
-                return await ctx.send(embed=embeds[0], view=view)
+                view = Paginator(ctx, containers)
+                return await ctx.send(view=view)
 
     async def _channel_topic(
         self,
@@ -1584,7 +1564,7 @@ class Mod(Cog, emoji=1268851270136107048):
             target, (discord.TextChannel, discord.ForumChannel)
         ):
             return await ctx.send(
-                embed=red_embed(
+                view=red_view(
                     description=f"{self.bot.no} You can only change the topic of text/forum channels."
                 )
             )
@@ -1594,14 +1574,14 @@ class Mod(Cog, emoji=1268851270136107048):
 
         except discord.HTTPException:
             await ctx.send(
-                embed=red_embed(
+                view=red_view(
                     description=f"{self.bot.no} You can only change the topic of text/forum channels."
                 )
             )
 
         else:
             await ctx.send(
-                embed=green_embed(
+                view=green_view(
                     description=f"{self.bot.yes} Channel topic changed successfully!"
                 )
             )
@@ -1620,7 +1600,7 @@ class Mod(Cog, emoji=1268851270136107048):
 
         if member.id in (ctx.author.id, self.bot.user.id):  # type: ignore
             return await ctx.send(
-                embed=red_embed(
+                view=red_view(
                     description=f"{self.bot.no} You can't warn yourself or the bot."
                 )
             )
@@ -1630,14 +1610,14 @@ class Mod(Cog, emoji=1268851270136107048):
             and ctx.guild.owner_id != ctx.author.id
         ):
             return await ctx.send(
-                embed=red_embed(
+                view=red_view(
                     description=f"{self.bot.no} You can't warn someone with an equal or higher role."
                 )
             )
 
         if ctx.guild.me.top_role.position <= member.top_role.position:
             return await ctx.send(
-                embed=red_embed(
+                view=red_view(
                     description=f"{self.bot.no} I can't warn someone with a higher or equal role to mine."
                 )
             )
@@ -1668,32 +1648,34 @@ class Mod(Cog, emoji=1268851270136107048):
                 )
                 break
 
-        em = orange_embed(
-            title="<:warning:1268855244033363968>  Member Warned",
-            description=(
-                f"**Member:** {member.mention}\n"
-                f"**Moderator:** {ctx.author.mention}\n"
-                f"**Reason:** {reason}\n"
-                f"**Total warns:** `{warn_count}`" + next_action_str
-            ),
-            timestamp=True,
-        )
-        em.set_author(name=str(ctx.author), icon_url=ctx.author.display_avatar.url)
-        em.set_thumbnail(url=member.display_avatar.url)
-        await ctx.send(embed=em)
-
-        try:
-            dm_em = orange_embed(
-                title=f"You received a warning in {ctx.guild.name}",
+        await ctx.send(
+            view=orange_view(
+                title="<:warning:1268855244033363968>  Member Warned",
                 description=(
+                    f"**Member:** {member.mention}\n"
+                    f"**Moderator:** {ctx.author.mention}\n"
                     f"**Reason:** {reason}\n"
-                    f"**Moderator:** {ctx.author}\n"
-                    f"**Your total warns:** `{warn_count}`" + next_action_str
+                    f"**Total warns:** `{warn_count}`" + next_action_str
                 ),
+                header=f"-# {ctx.author}",
+                thumbnail_url=member.display_avatar.url,
                 timestamp=True,
             )
-            dm_em.set_thumbnail(url=ctx.guild.icon.url if ctx.guild.icon else None)
-            await member.send(embed=dm_em)
+        )
+
+        try:
+            await member.send(
+                view=orange_view(
+                    title=f"You received a warning in {ctx.guild.name}",
+                    description=(
+                        f"**Reason:** {reason}\n"
+                        f"**Moderator:** {ctx.author}\n"
+                        f"**Your total warns:** `{warn_count}`" + next_action_str
+                    ),
+                    thumbnail_url=ctx.guild.icon.url if ctx.guild.icon else None,
+                    timestamp=True,
+                )
+            )
         except discord.HTTPException:
             pass
 
@@ -1721,13 +1703,14 @@ class Mod(Cog, emoji=1268851270136107048):
         )
 
         if not records:
-            em = green_embed(
-                title=f"Warnings — {member.name}",
-                description="✨ This member has no warnings.",
-                timestamp=True,
+            return await ctx.send(
+                view=green_view(
+                    title=f"Warnings — {member.name}",
+                    description=f"{self.bot.yes} This member has no warnings.",
+                    thumbnail_url=member.display_avatar.url,
+                    timestamp=True,
+                )
             )
-            em.set_thumbnail(url=member.display_avatar.url)
-            return await ctx.send(embed=em)
 
         thresholds = await self.protection.thresholds(ctx.guild.id)
 
@@ -1741,9 +1724,9 @@ class Mod(Cog, emoji=1268851270136107048):
                 )
 
         chunks = [records[i : i + 5] for i in range(0, total, 5)]
-        embeds: list[discord.Embed] = []
+        containers = []
 
-        for i, chunk in enumerate(chunks, 1):
+        for chunk in chunks:
             lines = []
             for r in chunk:
                 mod = ctx.guild.get_member(r["moderator_user_id"])
@@ -1760,21 +1743,20 @@ class Mod(Cog, emoji=1268851270136107048):
                     f"Moderator: {mod_str}\n"
                 )
 
-            em = await ctx_embed(
-                ctx,
-                title=f"Warnings — {member.name}  ({total} total)",
-                description="\n".join(lines) + threshold_note,
-                timestamp=True,
+            containers.append(
+                make_container(
+                    title=f"Warnings — {member.name}  ({total} total)",
+                    description="\n".join(lines) + threshold_note,
+                    thumbnail_url=member.display_avatar.url,
+                    timestamp=True,
+                )
             )
-            em.set_thumbnail(url=member.display_avatar.url)
-            em.set_footer(text=f"Page {i}/{len(chunks)}")
-            embeds.append(em)
 
-        if len(embeds) == 1:
-            return await ctx.send(embed=embeds[0])
+        if len(containers) == 1:
+            return await ctx.send(view=container_view(containers[0]))
 
-        view = Paginator(ctx, embeds)
-        await ctx.send(embed=embeds[0], view=view)
+        view = Paginator(ctx, containers)
+        await ctx.send(view=view)
 
     async def _deletewarn(self, ctx: Context, member: discord.Member, warn_id: str):
         """Soft-resolve a specific warning by its case ID (full or short)."""
@@ -1789,7 +1771,7 @@ class Mod(Cog, emoji=1268851270136107048):
         )
         if case is None or case.get("status") != "active":
             return await ctx.send(
-                embed=red_embed(
+                view=red_view(
                     description=f"{self.bot.no} Warn ID `{warn_id}` not found for {member.mention}."
                 )
             )
@@ -1801,12 +1783,12 @@ class Mod(Cog, emoji=1268851270136107048):
         )
         if not resolved:
             return await ctx.send(
-                embed=red_embed(
+                view=red_view(
                     description=f"{self.bot.no} Warn ID `{warn_id}` could not be removed."
                 )
             )
         await ctx.send(
-            embed=green_embed(
+            view=green_view(
                 description=f"{self.bot.yes} Warn ID `{warn_id}` deleted for {member.mention}."
             )
         )
@@ -1821,39 +1803,40 @@ class Mod(Cog, emoji=1268851270136107048):
 
         if count == 0:
             return await ctx.send(
-                embed=orange_embed(
+                view=orange_view(
                     description=f"{self.bot.no} {member.mention} has no warnings to clear."
                 )
             )
 
         if ctx.interaction is not None:
             await ctx.defer()
-        confirm = ConfirmationView(ctx, 30)
-        msg = await ctx.send(
-            embed=orange_embed(
+        confirm = ConfirmationView(
+            ctx,
+            30,
+            container=orange_container(
                 description=(
                     f"<:warning:1268855244033363968> This will clear "
                     f"**{count}** warning(s) for {member.mention}. Are you sure?"
                 )
             ),
-            view=confirm,
         )
+        msg = await ctx.send(view=confirm)
         await confirm.wait()
 
         if not confirm.value:
             return await msg.edit(
-                embed=red_embed(description="Cancelled — no warns were deleted."),
-                view=None,
+                view=red_view(
+                    description=f"{self.bot.no} Cancelled — no warns were deleted."
+                ),
             )
 
         resolved = await self.moderation.resolve_warnings(
             ctx.guild.id, member.id, resolved_by=ctx.author.id
         )
         await msg.edit(
-            embed=green_embed(
+            view=green_view(
                 description=f"{self.bot.yes} Cleared **{resolved}** warning(s) for {member.mention}."
             ),
-            view=None,
         )
 
     @commands.command(name="ban")
@@ -1873,7 +1856,7 @@ class Mod(Cog, emoji=1268851270136107048):
         ids = self._extract_ids(targets)
         if not ids or ctx.guild is None:
             return await ctx.send(
-                embed=red_embed(
+                view=red_view(
                     description=f"{self.bot.no} Provide at least one member mention or user ID."
                 )
             )
@@ -1893,12 +1876,12 @@ class Mod(Cog, emoji=1268851270136107048):
                     continue
             if not banned:
                 return await ctx.send(
-                    embed=red_embed(
+                    view=red_view(
                         description=f"{self.bot.no} Could not soft-ban those users."
                     )
                 )
             return await ctx.send(
-                embed=green_embed(
+                view=green_view(
                     description=f"{self.bot.yes} Soft-banned {', '.join(banned)}."
                 )
             )
@@ -1937,7 +1920,7 @@ class Mod(Cog, emoji=1268851270136107048):
         ids = self._extract_ids(targets)
         if not ids or ctx.guild is None:
             return await ctx.send(
-                embed=red_embed(
+                view=red_view(
                     description=f"{self.bot.no} Provide at least one member mention or ID."
                 )
             )
@@ -1945,7 +1928,7 @@ class Mod(Cog, emoji=1268851270136107048):
             member = ctx.guild.get_member(ids[0])
             if member is None:
                 return await ctx.send(
-                    embed=red_embed(
+                    view=red_view(
                         description=f"{self.bot.no} That member is not in this server."
                     )
                 )
@@ -2000,19 +1983,19 @@ class Mod(Cog, emoji=1268851270136107048):
         if clear:
             if member is None:
                 return await ctx.send(
-                    embed=red_embed(
+                    view=red_view(
                         description=f"{self.bot.no} Specify a member to clear warnings for."
                     )
                 )
             try:
                 await premium(Feature.MODERATION_ADVANCED).predicate(ctx)
             except commands.CheckFailure as exc:
-                return await ctx.send(str(exc))
+                return await ctx.send(view=red_view(description=str(exc)))
             await self._clearwarns(ctx, member)
         elif warn_id is not None:
             if member is None:
                 return await ctx.send(
-                    embed=red_embed(
+                    view=red_view(
                         description=f"{self.bot.no} Specify a member and warn ID."
                     )
                 )
@@ -2118,7 +2101,7 @@ class Mod(Cog, emoji=1268851270136107048):
             try:
                 await premium(Feature.PROTECTION_LOCKDOWN).predicate(ctx)
             except commands.CheckFailure as exc:
-                return await ctx.send(str(exc))
+                return await ctx.send(view=red_view(description=str(exc)))
             if locked:
                 await self._lock_server(ctx, role)
             else:
@@ -2143,18 +2126,18 @@ class Mod(Cog, emoji=1268851270136107048):
         missing = f"{self.bot.no} Provide the arguments needed for `{action}`."
         if action in ("add", "remove"):
             if member is None or role is None:
-                return await ctx.send(embed=red_embed(description=missing))
+                return await ctx.send(view=red_view(description=missing))
             if action == "add":
                 await self._addrole(ctx, member, role=role)
             else:
                 await self._removerole(ctx, member, role=role)
         elif action == "create":
             if not name:
-                return await ctx.send(embed=red_embed(description=missing))
+                return await ctx.send(view=red_view(description=missing))
             await self._create_role(ctx, name, color=color, hoist=hoist)
         elif action in ("delete", "clone"):
             if role is None:
-                return await ctx.send(embed=red_embed(description=missing))
+                return await ctx.send(view=red_view(description=missing))
             if action == "delete":
                 await self._delete_role(ctx, role=role)
             else:
@@ -2179,15 +2162,15 @@ class Mod(Cog, emoji=1268851270136107048):
         missing = f"{self.bot.no} Provide the arguments needed for `{action}`."
         if action == "create":
             if not name:
-                return await ctx.send(embed=red_embed(description=missing))
+                return await ctx.send(view=red_view(description=missing))
             await self._create_channel(ctx, name)
         elif action == "delete":
             if channel is None:
-                return await ctx.send(embed=red_embed(description=missing))
+                return await ctx.send(view=red_view(description=missing))
             await self._delete_channel(ctx, channel)
         elif action == "topic":
             if text is None:
-                return await ctx.send(embed=red_embed(description=missing))
+                return await ctx.send(view=red_view(description=missing))
             await self._channel_topic(
                 ctx, str(channel.id) if channel else None, text=text
             )
@@ -2207,7 +2190,7 @@ class Mod(Cog, emoji=1268851270136107048):
         """Set the log channel and/or the events that are logged."""
         if channel is None and not modules:
             return await ctx.send(
-                embed=green_embed(
+                view=green_view(
                     description="Use `@Lucent logs #channel <modules>` to set the log channel and/or configure logging."
                 )
             )
@@ -2225,7 +2208,7 @@ class Mod(Cog, emoji=1268851270136107048):
         try:
             await premium(Feature.ANALYTICS_ENABLED).predicate(ctx)
         except commands.CheckFailure as exc:
-            return await ctx.send(str(exc))
+            return await ctx.send(view=red_view(description=str(exc)))
         await self._insights(ctx)
 
 
@@ -2251,7 +2234,7 @@ async def _reject_target(
         return False
     bot = cast(Lucent, interaction.client)
     await interaction.response.send_message(
-        embed=red_embed(description=f"{bot.no} {error}")
+        view=red_view(description=f"{bot.no} {error}")
     )
     return True
 
@@ -2341,13 +2324,11 @@ async def delete_context(
         await message.delete()
     except discord.HTTPException as exc:
         await interaction.followup.send(
-            embed=red_embed(
-                description=f"{bot.no} Could not delete that message: {exc}"
-            ),
+            view=red_view(description=f"{bot.no} Could not delete that message: {exc}"),
         )
         return
     await interaction.followup.send(
-        embed=green_embed(description=f"{bot.yes} Message deleted.")
+        view=green_view(description=f"{bot.yes} Message deleted.")
     )
 
 
@@ -2364,7 +2345,7 @@ async def warn_author_context(
     if not isinstance(member, discord.Member):
         bot = cast(Lucent, interaction.client)
         await interaction.response.send_message(
-            embed=red_embed(description=f"{bot.no} The author is not a server member."),
+            view=red_view(description=f"{bot.no} The author is not a server member."),
         )
         return
     if await _reject_target(interaction, cog, member):

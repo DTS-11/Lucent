@@ -23,8 +23,8 @@ from core.entitlements import (
     quota_message,
 )
 from utils.config import UPGRADE_URL
+from utils.container import green_view, normal_view, orange_view, red_view
 from utils.custom_checks import premium
-from utils.embed import ctx_embed, green_embed, orange_embed, red_embed
 from utils.ui import (
     DISCORD_MAX_ITEMS,
     _fetch_items,
@@ -103,9 +103,7 @@ async def _resolve_menu(ctx: Context, menu_id: int) -> Optional[dict]:
     menu = await _fetch_menu(ctx.bot, menu_id, ctx.guild.id)
     if not menu:
         await ctx.send(
-            embed=red_embed(
-                description=f"{ctx.bot.no} Role menu `#{menu_id}` not found."
-            )
+            view=red_view(description=f"{ctx.bot.no} Role menu `#{menu_id}` not found.")
         )
         return None
     return menu
@@ -137,9 +135,9 @@ class RoleMenus(Cog, emoji=1268853457855709255):
 
         if not rows:
             return await ctx.send(
-                embed=orange_embed(
+                view=orange_view(
                     description=(
-                        f"No role menus yet.\n\n"
+                        f"{self.bot.no} No role menus yet.\n\n"
                         f"**Create one:** `@Lucent rolemenu create <name> [button|select]`\n"
                         f'Example: `@Lucent rolemenu create "Game Roles" button`'
                     )
@@ -155,15 +153,15 @@ class RoleMenus(Cog, emoji=1268853457855709255):
                 f"`{r['type']}` / `{r['mode']}` · {r['item_count']} role(s)"
             )
 
-        em = await ctx_embed(
-            ctx,
-            title="🎭  Role Menus",
-            description=(
-                f"**{len(rows)}** / **{limit}** · {plan(tier).name} tier\n"
-                f"📤 posted · 📝 draft\n\n" + "\n".join(lines)
-            ),
+        await ctx.send(
+            view=normal_view(
+                title="🎭  Role Menus",
+                description=(
+                    f"**{len(rows)}** / **{limit}** · {plan(tier).name} tier\n"
+                    f"📤 posted · 📝 draft\n\n" + "\n".join(lines)
+                ),
+            )
         )
-        await ctx.send(embed=em)
 
     @rolemenu.command(name="create")
     @commands.guild_only()
@@ -181,13 +179,13 @@ class RoleMenus(Cog, emoji=1268853457855709255):
         mode = mode.lower()
         if type_ not in VALID_TYPES:
             return await ctx.send(
-                embed=red_embed(
+                view=red_view(
                     description=f"{self.bot.no} Type must be `button` or `select`."
                 )
             )
         if mode not in VALID_MODES:
             return await ctx.send(
-                embed=red_embed(
+                view=red_view(
                     description=f"{self.bot.no} Mode must be `single` or `multi`."
                 )
             )
@@ -220,7 +218,7 @@ class RoleMenus(Cog, emoji=1268853457855709255):
                     )
         if count >= limit:
             return await ctx.send(
-                embed=red_embed(
+                view=red_view(
                     description=(
                         f"{self.bot.no} {quota_message(Limit.ROLEMENUS_MAX, tier, used=count)}\n"
                         f"[Compare plans and upgrade]({UPGRADE_URL})."
@@ -229,12 +227,12 @@ class RoleMenus(Cog, emoji=1268853457855709255):
             )
         if row is None:
             return await ctx.send(
-                embed=red_embed(
-                    description="A role menu with that name already exists."
+                view=red_view(
+                    description=f"{self.bot.no} A role menu with that name already exists."
                 )
             )
         await ctx.send(
-            embed=green_embed(
+            view=green_view(
                 description=(
                     f"{self.bot.yes} Created role menu `#{row['id']}` — **{name}**\n"
                     f"Type: `{type_}` · Mode: `{mode}`\n\n"
@@ -274,12 +272,12 @@ class RoleMenus(Cog, emoji=1268853457855709255):
         )
         if deleted is None:
             return await ctx.send(
-                embed=red_embed(
+                view=red_view(
                     description=f"{self.bot.no} Role menu `#{menu_id}` not found."
                 )
             )
         await ctx.send(
-            embed=green_embed(
+            view=green_view(
                 description=f"{self.bot.yes} Role menu `#{menu_id}` (`{menu['name']}`) deleted."
             )
         )
@@ -305,14 +303,14 @@ class RoleMenus(Cog, emoji=1268853457855709255):
         )
         if row is None:
             return await ctx.send(
-                embed=red_embed(
+                view=red_view(
                     description=f"{self.bot.no} Role menu `#{menu_id}` not found."
                 )
             )
         await refresh_menu(self.bot, menu_id, ctx.guild.id)
         status = "✅ enabled" if row["enabled"] else "❌ disabled"
         await ctx.send(
-            embed=green_embed(
+            view=green_view(
                 description=f"{self.bot.yes} Role menu `#{menu_id}` {status}."
             )
         )
@@ -332,43 +330,31 @@ class RoleMenus(Cog, emoji=1268853457855709255):
 
         items = await _fetch_items(self.bot, menu_id, ctx.guild.id)
 
-        em = await ctx_embed(ctx, title=f"🎭  Role Menu: {menu['name']}")
-        em.add_field(
-            name="Status",
-            value="✅ Enabled" if menu["enabled"] else "❌ Disabled",
-            inline=True,
-        )
-        em.add_field(name="Type", value=f"`{menu['type']}`", inline=True)
-        em.add_field(name="Mode", value=f"`{menu['mode']}`", inline=True)
+        fields: list[tuple[str, str]] = [
+            ("Status", "✅ Enabled" if menu["enabled"] else "❌ Disabled"),
+            ("Type", f"`{menu['type']}`"),
+            ("Mode", f"`{menu['mode']}`"),
+        ]
 
         if menu["message_id"] and menu["channel_id"]:
-            em.add_field(
-                name="Posted in",
-                value=f"<#{menu['channel_id']}> ([jump](https://discord.com/channels/"
-                f"{ctx.guild.id}/{menu['channel_id']}/{menu['message_id']}))",
-                inline=False,
+            fields.append(
+                (
+                    "Posted in",
+                    f"<#{menu['channel_id']}> ([jump](https://discord.com/channels/"
+                    f"{ctx.guild.id}/{menu['channel_id']}/{menu['message_id']}))",
+                )
             )
         else:
-            em.add_field(name="Posted in", value="Not posted yet", inline=False)
+            fields.append(("Posted in", "Not posted yet"))
 
         if menu.get("title"):
-            em.add_field(name="Embed title", value=menu["title"], inline=False)
+            fields.append(("Container title", menu["title"]))
         if menu.get("description"):
-            em.add_field(
-                name="Embed description",
-                value=menu["description"][:200],
-                inline=False,
-            )
+            fields.append(("Container description", menu["description"][:200]))
         if menu.get("max_selections"):
-            em.add_field(
-                name="Max selections", value=str(menu["max_selections"]), inline=True
-            )
+            fields.append(("Max selections", str(menu["max_selections"])))
         if menu.get("required_role_id"):
-            em.add_field(
-                name="Required role",
-                value=f"<@&{menu['required_role_id']}>",
-                inline=True,
-            )
+            fields.append(("Required role", f"<@&{menu['required_role_id']}>"))
 
         if items:
             item_lines = [
@@ -376,15 +362,16 @@ class RoleMenus(Cog, emoji=1268853457855709255):
                 f"— `{it.get('label') or '(default)'}`"
                 for it in items
             ]
-            em.add_field(
-                name=f"Roles ({len(items)})",
-                value="\n".join(item_lines)[:1024],
-                inline=False,
-            )
+            fields.append((f"Roles ({len(items)})", "\n".join(item_lines)[:1024]))
         else:
-            em.add_field(name="Roles", value="None yet", inline=False)
+            fields.append(("Roles", "None yet"))
 
-        await ctx.send(embed=em)
+        await ctx.send(
+            view=normal_view(
+                title=f"🎭  Role Menu: {menu['name']}",
+                fields=fields,
+            )
+        )
 
     @rolemenu.command(name="add")
     @commands.guild_only()
@@ -404,7 +391,7 @@ class RoleMenus(Cog, emoji=1268853457855709255):
 
         if role >= ctx.guild.me.top_role:
             return await ctx.send(
-                embed=red_embed(
+                view=red_view(
                     description=(
                         f"{self.bot.no} {role.mention} is at or above my top role — "
                         f"I won't be able to assign it. Move my role above it first."
@@ -423,7 +410,7 @@ class RoleMenus(Cog, emoji=1268853457855709255):
         )
         if count >= DISCORD_MAX_ITEMS:
             return await ctx.send(
-                embed=red_embed(
+                view=red_view(
                     description=(
                         f"{self.bot.no} Discord limits role menus to **{DISCORD_MAX_ITEMS}** roles."
                     )
@@ -440,14 +427,14 @@ class RoleMenus(Cog, emoji=1268853457855709255):
         )
         if _rowcount(result) == 0:
             return await ctx.send(
-                embed=orange_embed(
-                    description=f"{role.mention} is already in menu `#{menu_id}`."
+                view=orange_view(
+                    description=f"{self.bot.no} {role.mention} is already in menu `#{menu_id}`."
                 )
             )
 
         await refresh_menu(self.bot, menu_id, ctx.guild.id)
         await ctx.send(
-            embed=green_embed(
+            view=green_view(
                 description=f"{self.bot.yes} Added {role.mention} to `#{menu_id}`."
             )
         )
@@ -474,14 +461,14 @@ class RoleMenus(Cog, emoji=1268853457855709255):
         )
         if _rowcount(result) == 0:
             return await ctx.send(
-                embed=red_embed(
+                view=red_view(
                     description=f"{self.bot.no} {role.mention} isn't in `#{menu_id}`."
                 )
             )
 
         await refresh_menu(self.bot, menu_id, ctx.guild.id)
         await ctx.send(
-            embed=green_embed(
+            view=green_view(
                 description=f"{self.bot.yes} Removed {role.mention} from `#{menu_id}`."
             )
         )
@@ -506,14 +493,14 @@ class RoleMenus(Cog, emoji=1268853457855709255):
             self.bot, ctx.guild.id, menu_id, role.id, "emoji", emoji
         ):
             return await ctx.send(
-                embed=red_embed(
+                view=red_view(
                     description=f"{self.bot.no} {role.mention} isn't in `#{menu_id}`."
                 )
             )
 
         await refresh_menu(self.bot, menu_id, ctx.guild.id)
         await ctx.send(
-            embed=green_embed(
+            view=green_view(
                 description=f"{self.bot.yes} Emoji for {role.mention} set to {emoji}."
             )
         )
@@ -538,14 +525,14 @@ class RoleMenus(Cog, emoji=1268853457855709255):
             self.bot, ctx.guild.id, menu_id, role.id, "label", label[:80]
         ):
             return await ctx.send(
-                embed=red_embed(
+                view=red_view(
                     description=f"{self.bot.no} {role.mention} isn't in `#{menu_id}`."
                 )
             )
 
         await refresh_menu(self.bot, menu_id, ctx.guild.id)
         await ctx.send(
-            embed=green_embed(
+            view=green_view(
                 description=f"{self.bot.yes} Label for {role.mention} set to `{label[:80]}`."
             )
         )
@@ -570,14 +557,14 @@ class RoleMenus(Cog, emoji=1268853457855709255):
             self.bot, ctx.guild.id, menu_id, role.id, "description", description[:100]
         ):
             return await ctx.send(
-                embed=red_embed(
+                view=red_view(
                     description=f"{self.bot.no} {role.mention} isn't in `#{menu_id}`."
                 )
             )
 
         await refresh_menu(self.bot, menu_id, ctx.guild.id)
         await ctx.send(
-            embed=green_embed(
+            view=green_view(
                 description=f"{self.bot.yes} Description set for {role.mention}."
             )
         )
@@ -594,7 +581,7 @@ class RoleMenus(Cog, emoji=1268853457855709255):
         mode = mode.lower()
         if mode not in VALID_MODES:
             return await ctx.send(
-                embed=red_embed(
+                view=red_view(
                     description=f"{self.bot.no} Mode must be `single` or `multi`."
                 )
             )
@@ -605,13 +592,13 @@ class RoleMenus(Cog, emoji=1268853457855709255):
 
         if not await _update_menu(self.bot, ctx.guild.id, menu_id, "mode", mode):
             return await ctx.send(
-                embed=red_embed(
+                view=red_view(
                     description=f"{self.bot.no} Role menu `#{menu_id}` not found."
                 )
             )
         await refresh_menu(self.bot, menu_id, ctx.guild.id)
         await ctx.send(
-            embed=green_embed(
+            view=green_view(
                 description=f"{self.bot.yes} Menu `#{menu_id}` mode set to `{mode}`."
             )
         )
@@ -621,7 +608,7 @@ class RoleMenus(Cog, emoji=1268853457855709255):
     @commands.has_permissions(manage_roles=True)
     @premium(Feature.ROLEMENUS_ADVANCED_CONFIGURATION)
     async def rm_title(self, ctx: Context, menu_id: int, *, title: str):
-        """Set the embed title for a menu. (Plus+)"""
+        """Set the container title for a menu. (Plus+)"""
 
         if not ctx.guild or not self.bot.db:
             return
@@ -634,13 +621,13 @@ class RoleMenus(Cog, emoji=1268853457855709255):
             self.bot, ctx.guild.id, menu_id, "title", title[:256]
         ):
             return await ctx.send(
-                embed=red_embed(
+                view=red_view(
                     description=f"{self.bot.no} Role menu `#{menu_id}` not found."
                 )
             )
         await refresh_menu(self.bot, menu_id, ctx.guild.id)
         await ctx.send(
-            embed=green_embed(
+            view=green_view(
                 description=f"{self.bot.yes} Title updated for `#{menu_id}`."
             )
         )
@@ -650,7 +637,7 @@ class RoleMenus(Cog, emoji=1268853457855709255):
     @commands.has_permissions(manage_roles=True)
     @premium(Feature.ROLEMENUS_ADVANCED_CONFIGURATION)
     async def rm_description(self, ctx: Context, menu_id: int, *, description: str):
-        """Set the embed description body for a menu. (Plus+)"""
+        """Set the container description body for a menu. (Plus+)"""
 
         if not ctx.guild or not self.bot.db:
             return
@@ -663,13 +650,13 @@ class RoleMenus(Cog, emoji=1268853457855709255):
             self.bot, ctx.guild.id, menu_id, "description", description[:4000]
         ):
             return await ctx.send(
-                embed=red_embed(
+                view=red_view(
                     description=f"{self.bot.no} Role menu `#{menu_id}` not found."
                 )
             )
         await refresh_menu(self.bot, menu_id, ctx.guild.id)
         await ctx.send(
-            embed=green_embed(
+            view=green_view(
                 description=f"{self.bot.yes} Description updated for `#{menu_id}`."
             )
         )
@@ -686,7 +673,7 @@ class RoleMenus(Cog, emoji=1268853457855709255):
 
         if limit < 0 or limit > DISCORD_MAX_ITEMS:
             return await ctx.send(
-                embed=red_embed(
+                view=red_view(
                     description=(
                         f"{self.bot.no} Limit must be between `0` and `{DISCORD_MAX_ITEMS}`."
                     )
@@ -701,7 +688,7 @@ class RoleMenus(Cog, emoji=1268853457855709255):
             self.bot, ctx.guild.id, menu_id, "max_selections", (limit or None)
         ):
             return await ctx.send(
-                embed=red_embed(
+                view=red_view(
                     description=f"{self.bot.no} Role menu `#{menu_id}` not found."
                 )
             )
@@ -711,7 +698,7 @@ class RoleMenus(Cog, emoji=1268853457855709255):
             if limit
             else f"Cleared selection limit on `#{menu_id}`."
         )
-        await ctx.send(embed=green_embed(description=f"{self.bot.yes} {msg}"))
+        await ctx.send(view=green_view(description=f"{self.bot.yes} {msg}"))
 
     @rolemenu.command(name="required")
     @commands.guild_only()
@@ -737,7 +724,7 @@ class RoleMenus(Cog, emoji=1268853457855709255):
             role.id if role else None,
         ):
             return await ctx.send(
-                embed=red_embed(
+                view=red_view(
                     description=f"{self.bot.no} Role menu `#{menu_id}` not found."
                 )
             )
@@ -746,7 +733,7 @@ class RoleMenus(Cog, emoji=1268853457855709255):
             msg = f"Members now need {role.mention} to use `#{menu_id}`."
         else:
             msg = f"Cleared required role on `#{menu_id}`."
-        await ctx.send(embed=green_embed(description=f"{self.bot.yes} {msg}"))
+        await ctx.send(view=green_view(description=f"{self.bot.yes} {msg}"))
 
     @rolemenu.command(name="post")
     @commands.guild_only()
@@ -767,7 +754,7 @@ class RoleMenus(Cog, emoji=1268853457855709255):
         items = await _fetch_items(self.bot, menu_id, ctx.guild.id)
         if not items:
             return await ctx.send(
-                embed=red_embed(
+                view=red_view(
                     description=(
                         f"{self.bot.no} Add at least one role first: "
                         f"`@Lucent rolemenu add {menu_id} @role`"
@@ -788,13 +775,13 @@ class RoleMenus(Cog, emoji=1268853457855709255):
             message = await publish_menu(self.bot, menu, items, channel)
         except discord.Forbidden:
             return await ctx.send(
-                embed=red_embed(
+                view=red_view(
                     description=f"{self.bot.no} I can't post in {channel.mention}."
                 )
             )
 
         await ctx.send(
-            embed=green_embed(
+            view=green_view(
                 description=(
                     f"{self.bot.yes} Posted `#{menu_id}` in {channel.mention} "
                     f"([jump]({message.jump_url}))."
@@ -818,15 +805,15 @@ class RoleMenus(Cog, emoji=1268853457855709255):
         ok = await refresh_menu(self.bot, menu_id, ctx.guild.id)
         if not ok:
             return await ctx.send(
-                embed=orange_embed(
+                view=orange_view(
                     description=(
-                        f"Couldn't refresh `#{menu_id}` — has it been posted yet? "
+                        f"{self.bot.no} Couldn't refresh `#{menu_id}` — has it been posted yet? "
                         f"Use `@Lucent rolemenu post {menu_id} #channel`."
                     )
                 )
             )
         await ctx.send(
-            embed=green_embed(description=f"{self.bot.yes} Refreshed `#{menu_id}`.")
+            view=green_view(description=f"{self.bot.yes} Refreshed `#{menu_id}`.")
         )
 
 

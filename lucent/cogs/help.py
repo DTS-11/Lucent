@@ -18,7 +18,7 @@ from discord.ext.commands import Context
 from core.bot import Lucent
 from core.cog import Cog
 from utils.config import REG_INVITE, REPO_LINK, SUPPORT_SERVER
-from utils.embed import ctx_embed, red_embed
+from utils.container import make_container, red_view
 
 HelpCommand = Any
 PAGE_SIZE = 6
@@ -331,13 +331,12 @@ def _find_entry(
     return matches[0] if len(matches) == 1 else None
 
 
-async def _home_help_embed(
+async def _home_help_container(
     ctx: Context,
     modules: dict[str, HelpModule],
-) -> discord.Embed:
-    """Build the compact landing embed; navigation lives in the view."""
-    embed = await ctx_embed(ctx, title="Lucent \u2014 Command Help", timestamp=True)
-    embed.description = (
+) -> ui.Container:
+    """Build the compact landing container; navigation lives in the view."""
+    description = (
         "**Your server, on autopilot.**\n"
         "Automate the boring parts of Discord with custom rules, welcome flows, "
         "and built-in anti-alt & automod protection. Fast, reliable, and zero bloat.\n\n"
@@ -351,66 +350,70 @@ async def _home_help_embed(
         f"[Invite]({REG_INVITE}) \u2022 [Support]({SUPPORT_SERVER}) \u2022 "
         f"[Source]({REPO_LINK})"
     )
+    fields: list[tuple[str, str]] = []
     for module in modules.values():
         label = f"{_emoji_text(module.emoji)} {module.name}".strip()
         desc = module.description or "No description provided."
         noun = "command" if len(module.entries) == 1 else "commands"
-        embed.add_field(
-            name=label,
-            value=f"{desc} \u2014 `{len(module.entries)}` {noun}",
-            inline=False,
-        )
-    return embed
+        fields.append((label, f"{desc} \u2014 `{len(module.entries)}` {noun}"))
+    return make_container(
+        title="Lucent \u2014 Command Help",
+        description=description,
+        fields=fields,
+        timestamp=True,
+    )
 
 
-async def _module_help_embed(
+async def _module_help_container(
     ctx: Context,
     module: HelpModule,
     page: int,
     pages: int,
-) -> discord.Embed:
-    """Build one paginated module page (never one giant embed)."""
+) -> ui.Container:
+    """Build one paginated module page container."""
     prefix = _emoji_text(module.emoji)
     title = f"{prefix} {module.name}".strip() if prefix else module.name
-    embed = await ctx_embed(ctx, title=title, color=module.color, timestamp=True)
-    embed.description = module.description
     start = page * PAGE_SIZE
-    for entry in module.entries[start : start + PAGE_SIZE]:
-        embed.add_field(name=entry.label, value=entry.description, inline=False)
-    embed.set_footer(
-        text=f"Page {page + 1}/{pages}  \u2022  Select a command for usage",
-        icon_url=ctx.author.display_avatar.url,
+    fields = [
+        (entry.label, entry.description)
+        for entry in module.entries[start : start + PAGE_SIZE]
+    ]
+    return make_container(
+        title=title,
+        description=module.description,
+        color=module.color,
+        fields=fields,
+        footer=f"Page {page + 1}/{pages}  \u2022  Select a command for usage",
+        timestamp=True,
     )
-    return embed
 
 
-async def _entry_help_embed(
+async def _entry_help_container(
     ctx: Context,
     module: HelpModule,
     entry: HelpEntry,
-) -> discord.Embed:
-    """Build the detail embed for a single command."""
+) -> ui.Container:
+    """Build the detail container for a single command."""
     emoji = entry.emoji if entry.emoji is not None else module.emoji
     prefix = _emoji_text(emoji)
     title = f"{prefix} {entry.label}".strip() if prefix else entry.label
     color = _entry_color(entry, getattr(ctx, "bot", None)) or module.color
-    embed = await ctx_embed(ctx, title=title, color=color, timestamp=True)
-    embed.description = entry.description
-    embed.add_field(name="Usage", value=f"```{entry.usage}```", inline=False)
-    embed.add_field(name="Example", value=f"```{entry.example}```", inline=False)
-    embed.add_field(name="Module", value=module.name, inline=True)
+    fields: list[tuple[str, str]] = [
+        ("Usage", f"```{entry.usage}```"),
+        ("Example", f"```{entry.example}```"),
+        ("Module", module.name),
+    ]
     cooldown = getattr(getattr(entry.command, "_buckets", None), "_cooldown", None)
     if cooldown is not None:
-        embed.add_field(
-            name="Cooldown",
-            value=f"{cooldown.rate}x per {cooldown.per:.0f}s",
-            inline=True,
-        )
-    embed.set_footer(
-        text="Use Back to return to the module list.",
-        icon_url=ctx.author.display_avatar.url,
+        fields.append(("Cooldown", f"{cooldown.rate}x per {cooldown.per:.0f}s"))
+    return make_container(
+        title=title,
+        description=entry.description,
+        color=color,
+        fields=fields,
+        footer="Use Back to return to the module list.",
+        timestamp=True,
     )
-    return embed
 
 
 class _HelpModuleSelect(ui.Select):
@@ -464,7 +467,7 @@ class _HelpCommandSelect(ui.Select):
             await self.help_view.show_entry(interaction, self.values[0])
 
 
-class HelpView(ui.View):
+class HelpView(ui.LayoutView):
     """Paginated help browser with module/command selects and buttons."""
 
     def __init__(
@@ -475,6 +478,7 @@ class HelpView(ui.View):
         *,
         module: str | None = None,
         selected: str | None = None,
+        initial_container: ui.Container | None = None,
     ) -> None:
         super().__init__(timeout=180)
         self.ctx = ctx
@@ -487,9 +491,47 @@ class HelpView(ui.View):
         self.message: discord.Message | None = None
         self.module_select = _HelpModuleSelect(self)
         self.command_select = _HelpCommandSelect(self)
-        self.add_item(self.module_select)
-        self.add_item(self.command_select)
+
+        self._home_btn = ui.Button(
+            label="Home",
+            emoji="\N{HOUSE BUILDING}",
+            style=ButtonStyle.blurple,
+            custom_id="help_home",
+        )
+        self._home_btn.callback = self.go_home
+
+        self._back_btn = ui.Button(
+            label="Back",
+            emoji="\N{LEFTWARDS ARROW WITH HOOK}",
+            style=ButtonStyle.gray,
+            custom_id="help_back",
+        )
+        self._back_btn.callback = self.go_back
+
+        self._prev_btn = ui.Button(
+            emoji="\N{BLACK LEFT-POINTING TRIANGLE}",
+            style=ButtonStyle.gray,
+            custom_id="help_prev",
+        )
+        self._prev_btn.callback = self.previous_page
+
+        self._next_btn = ui.Button(
+            emoji="\N{BLACK RIGHT-POINTING TRIANGLE}",
+            style=ButtonStyle.gray,
+            custom_id="help_next",
+        )
+        self._next_btn.callback = self.next_page
+
+        self._delete_btn = ui.Button(
+            emoji="\N{WASTEBASKET}",
+            style=ButtonStyle.red,
+            custom_id="help_delete",
+        )
+        self._delete_btn.callback = self.delete_menu
+
         self._refresh_components()
+        if initial_container is not None:
+            self._set_layout(initial_container)
 
     def _page_count(self) -> int:
         if self.module is None:
@@ -517,28 +559,39 @@ class HelpView(ui.View):
             options = [SelectOption(label="Choose a module", value="__home")]
         self.command_select.options = options[:25]
 
-        disabled = {
-            "help_prev": self.module is None or self.page <= 0,
-            "help_next": self.module is None or self.page >= self._page_count() - 1,
-            "help_back": not self.history,
-        }
-        for child in self.children:
-            custom_id = getattr(child, "custom_id", "")
-            if custom_id in disabled:
-                cast(Any, child).disabled = disabled[custom_id]
+        self._prev_btn.disabled = self.module is None or self.page <= 0
+        self._next_btn.disabled = (
+            self.module is None or self.page >= self._page_count() - 1
+        )
+        self._back_btn.disabled = not self.history
+
+    def _set_layout(self, container: ui.Container) -> None:
+        self.clear_items()
+        self.add_item(container)
+        self.add_item(ui.ActionRow(self.module_select))
+        self.add_item(ui.ActionRow(self.command_select))
+        self.add_item(
+            ui.ActionRow(
+                self._home_btn,
+                self._back_btn,
+                self._prev_btn,
+                self._next_btn,
+                self._delete_btn,
+            )
+        )
 
     def _remember(self) -> None:
         self.history.append((self.module, self.page, self.selected))
 
-    async def _render_embed(self) -> discord.Embed:
+    async def _render_container(self) -> ui.Container:
         if self.selected is not None:
             found = _find_entry(self.modules, self.selected)
             if found is not None:
                 module, entry = found
-                return await _entry_help_embed(self.ctx, module, entry)
+                return await _entry_help_container(self.ctx, module, entry)
         if self.module is None:
-            return await _home_help_embed(self.ctx, self.modules)
-        return await _module_help_embed(
+            return await _home_help_container(self.ctx, self.modules)
+        return await _module_help_container(
             self.ctx,
             self.modules[self.module],
             self.page,
@@ -546,15 +599,19 @@ class HelpView(ui.View):
         )
 
     async def _render(self, interaction: Interaction) -> None:
-        embed = await self._render_embed()
+        container = await self._render_container()
         self._refresh_components()
-        await interaction.response.edit_message(embed=embed, view=self)
+        self._set_layout(container)
+        await interaction.response.edit_message(view=self)
 
     async def show_module(self, interaction: Interaction, module: str) -> None:
         """Switch to a module, remembering where the user came from."""
         if module not in self.modules:
             await interaction.response.send_message(
-                "That module is no longer available.", ephemeral=True
+                view=red_view(
+                    description=f"{self.bot.no} That module is no longer available."
+                ),
+                ephemeral=True,
             )
             return
         self._remember()
@@ -569,16 +626,6 @@ class HelpView(ui.View):
         self.selected = path
         await self._render(interaction)
 
-    @ui.button(
-        label="Home",
-        emoji="\N{HOUSE BUILDING}",
-        style=ButtonStyle.blurple,
-        custom_id="help_home",
-    )
-    async def _home_button(self, interaction: Interaction, button: ui.Button) -> None:
-        """Button wrapper around :meth:`go_home`."""
-        await self.go_home(interaction)
-
     async def go_home(self, interaction: Interaction) -> None:
         """Return to the module overview."""
         self._remember()
@@ -587,63 +634,54 @@ class HelpView(ui.View):
         self.selected = None
         await self._render(interaction)
 
-    @ui.button(
-        label="Back",
-        emoji="\N{LEFTWARDS ARROW WITH HOOK}",
-        style=ButtonStyle.gray,
-        custom_id="help_back",
-    )
-    async def go_back(self, interaction: Interaction, button: ui.Button) -> None:
+    async def go_back(self, interaction: Interaction) -> None:
         """Step back through previous modules and command details."""
         if not self.history:
             await interaction.response.send_message(
-                "You are already at the home menu.", ephemeral=True
+                view=red_view(
+                    description=f"{self.bot.no} You are already at the home menu."
+                ),
+                ephemeral=True,
             )
             return
         self.module, self.page, self.selected = self.history.pop()
         await self._render(interaction)
 
-    @ui.button(
-        emoji="\N{BLACK LEFT-POINTING TRIANGLE}",
-        style=ButtonStyle.gray,
-        custom_id="help_prev",
-    )
-    async def previous_page(self, interaction: Interaction, button: ui.Button) -> None:
+    async def previous_page(self, interaction: Interaction) -> None:
         """Show the previous page of the current module."""
         if self.module is None or self.page <= 0:
             await interaction.response.send_message(
-                "There is no previous page.", ephemeral=True
+                view=red_view(description=f"{self.bot.no} There is no previous page."),
+                ephemeral=True,
             )
             return
         self.page -= 1
         self.selected = None
         await self._render(interaction)
 
-    @ui.button(
-        emoji="\N{BLACK RIGHT-POINTING TRIANGLE}",
-        style=ButtonStyle.gray,
-        custom_id="help_next",
-    )
-    async def next_page(self, interaction: Interaction, button: ui.Button) -> None:
+    async def next_page(self, interaction: Interaction) -> None:
         """Show the next page of the current module."""
         if self.module is None or self.page >= self._page_count() - 1:
             await interaction.response.send_message(
-                "There is no next page.", ephemeral=True
+                view=red_view(description=f"{self.bot.no} There is no next page."),
+                ephemeral=True,
             )
             return
         self.page += 1
         self.selected = None
         await self._render(interaction)
 
-    @ui.button(emoji="\N{WASTEBASKET}", style=ButtonStyle.red, custom_id="help_delete")
-    async def delete_menu(self, interaction: Interaction, button: ui.Button) -> None:
+    async def delete_menu(self, interaction: Interaction) -> None:
         """Close the help menu, including ephemeral menus that cannot be deleted."""
         message = interaction.message
         flags = getattr(message, "flags", None)
         ephemeral = bool(flags is not None and getattr(flags, "ephemeral", False))
 
         async def clear_components() -> None:
-            payload = {"content": "Help menu closed.", "embeds": [], "view": None}
+            closed_view = make_container(description="Help menu closed.")
+            from utils.container import container_view
+
+            payload = {"view": container_view(closed_view)}
             try:
                 if interaction.response.is_done():
                     await interaction.edit_original_response(**payload)
@@ -666,8 +704,9 @@ class HelpView(ui.View):
         """Disable all components when the menu expires."""
         if self.message is None:
             return
-        for child in self.children:
-            cast(Any, child).disabled = True
+        for child in self.walk_children():
+            if hasattr(child, "disabled"):
+                cast(Any, child).disabled = True
         try:
             await self.message.edit(view=self)
         except discord.HTTPException:
@@ -678,7 +717,10 @@ class HelpView(ui.View):
         if interaction.user == self.ctx.author:
             return True
         await interaction.response.send_message(
-            "This help menu belongs to the person who opened it.", ephemeral=True
+            view=red_view(
+                description=f"{self.bot.no} This help menu belongs to the person who opened it."
+            ),
+            ephemeral=True,
         )
         return False
 
@@ -690,23 +732,24 @@ class Help(Cog, emoji="\N{INFORMATION SOURCE}"):
         self.bot: Lucent = bot
         self.bot.help_command = None  # type: ignore[assignment]
 
-    async def _respond(self, ctx: Context, embed: discord.Embed) -> None:
+    async def _respond(self, ctx: Context, view: ui.LayoutView) -> None:
         """Send help publicly for both slash and prefix invocations."""
         interaction = ctx.interaction
         if interaction is not None and not interaction.response.is_done():
-            await interaction.response.send_message(embed=embed)
+            await interaction.response.send_message(view=view)
             return
-        await ctx.send(embed=embed)
+        await ctx.send(view=view)
 
     async def _send_help(self, ctx: Context, query: str | None = None) -> None:
         modules = _build_modules(self.bot)
         view: HelpView | None = None
+        fallback_view: ui.LayoutView | None = None
 
         if query:
             wanted = query.strip().casefold()
             for module in modules.values():
                 if module.name.casefold() == wanted:
-                    embed = await _module_help_embed(
+                    container = await _module_help_container(
                         ctx,
                         module,
                         0,
@@ -717,42 +760,47 @@ class Help(Cog, emoji="\N{INFORMATION SOURCE}"):
                         self.bot,
                         modules,
                         module=module.name,
+                        initial_container=container,
                     )
                     break
             else:
                 found = _find_entry(modules, wanted)
                 if found is not None:
                     module, entry = found
-                    embed = await _entry_help_embed(ctx, module, entry)
+                    container = await _entry_help_container(ctx, module, entry)
                     view = HelpView(
                         ctx,
                         self.bot,
                         modules,
                         module=module.name,
                         selected=entry.path,
+                        initial_container=container,
                     )
                 else:
-                    embed = red_embed(
-                        description=f"No module or command named `{query}` was found. "
+                    fallback_view = red_view(
+                        description=f"{self.bot.no} No module or command named `{query}` was found. "
                         "Use `/help` to browse."
                     )
         else:
-            embed = await _home_help_embed(ctx, modules)
-            view = HelpView(ctx, self.bot, modules)
+            container = await _home_help_container(ctx, modules)
+            view = HelpView(
+                ctx,
+                self.bot,
+                modules,
+                initial_container=container,
+            )
 
         if view is not None:
-            view.message = await self._send_with_view(ctx, embed, view)
-        else:
-            await self._respond(ctx, embed)
+            view.message = await self._send_with_view(ctx, view)
+        elif fallback_view is not None:
+            await self._respond(ctx, fallback_view)
 
-    async def _send_with_view(
-        self, ctx: Context, embed: discord.Embed, view: HelpView
-    ) -> discord.Message:
+    async def _send_with_view(self, ctx: Context, view: HelpView) -> discord.Message:
         interaction = ctx.interaction
         if interaction is not None and not interaction.response.is_done():
-            await interaction.response.send_message(embed=embed, view=view)
+            await interaction.response.send_message(view=view)
             return await interaction.original_response()
-        return await ctx.send(embed=embed, view=view)
+        return await ctx.send(view=view)
 
     @commands.hybrid_command(
         name="help",

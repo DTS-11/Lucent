@@ -15,7 +15,12 @@ from humanfriendly import format_timespan
 from core.bot import Lucent
 from core.cog import Cog
 from core.entitlements import Feature, Tier, minimum_tier
-from utils.embed import green_embed, guild_embed, orange_embed, red_embed
+from utils.container import (
+    green_container,
+    make_container,
+    orange_container,
+    red_container,
+)
 from utils.formats import format_date
 
 _FALLBACK_GUILD_ICON = "https://cdn.discordapp.com/embed/avatars/1.png"
@@ -189,29 +194,23 @@ class GuildLogs(Cog):
         if not channel:
             return
 
-        em = green_embed(
+        c = green_container(
             title="Message Edited",
             description=(
                 f"> **Author:** {_format_user(before.author)}\n"
                 f"> **Channel:** {before.channel.mention}\n"
                 f"> **Message:** [Jump to message]({after.jump_url}) (`{after.id}`)"
             ),
+            header=f"-# {before.author}",
+            fields=[
+                ("Before", _format_text_block(before.content)),
+                ("After", _format_text_block(after.content)),
+            ],
+            footer=f"User ID: {before.author.id} · Message ID: {after.id}",
             timestamp=True,
         )
-        em.add_field(
-            name="Before",
-            value=_format_text_block(before.content),
-            inline=False,
-        )
-        em.add_field(
-            name="After",
-            value=_format_text_block(after.content),
-            inline=False,
-        )
-        em.set_author(name=str(before.author), icon_url=_avatar_url(before.author))
-        em.set_footer(text=f"User ID: {before.author.id} · Message ID: {after.id}")
 
-        await self.bot.send_log(channel, embed=em)
+        await self.bot.send_log(channel, container=c)
 
     @Cog.listener()
     async def on_message_delete(self, msg: discord.Message):
@@ -246,23 +245,27 @@ class GuildLogs(Cog):
                 f"**Attachments ({len(msg.attachments)})**\n{attachment_lines}"
             )
 
-        em = red_embed(
+        first_attachment = msg.attachments[0] if msg.attachments else None
+        image_url = (
+            first_attachment.proxy_url
+            if (
+                first_attachment
+                and first_attachment.content_type
+                and first_attachment.content_type.startswith("image/")
+            )
+            else None
+        )
+
+        c = red_container(
             title="Message Deleted",
-            description=_truncate("\n\n".join(body_parts), 4096),
+            description=_truncate("\n\n".join(body_parts), 3800),
+            header=f"-# {msg.author}",
+            image_url=image_url,
+            footer=f"User ID: {msg.author.id} · Message ID: {msg.id}",
             timestamp=True,
         )
-        em.set_author(name=str(msg.author), icon_url=_avatar_url(msg.author))
-        em.set_footer(text=f"User ID: {msg.author.id} · Message ID: {msg.id}")
 
-        first_attachment = msg.attachments[0] if msg.attachments else None
-        if (
-            first_attachment
-            and first_attachment.content_type
-            and first_attachment.content_type.startswith("image/")
-        ):
-            em.set_image(url=first_attachment.proxy_url)
-
-        await self.bot.send_log(channel, embed=em)
+        await self.bot.send_log(channel, container=c)
 
     @Cog.listener()
     async def on_bulk_message_delete(self, msgs: List[discord.Message]):
@@ -286,18 +289,18 @@ class GuildLogs(Cog):
         if len(authors) > 5:
             author_summary += f" *+{len(authors) - 5} more*"
 
-        em = red_embed(
+        c = red_container(
             title="Bulk Messages Deleted",
             description=(
                 f"> **Channel:** {target_channel.mention}\n"
                 f"> **Count:** {len(msgs)} messages\n"
                 f"> **Authors ({len(authors)}):** {author_summary or 'Unknown'}"
             ),
+            footer=f"Channel ID: {target_channel.id}",
             timestamp=True,
         )
-        em.set_footer(text=f"Channel ID: {target_channel.id}")
 
-        await self.bot.send_log(channel, embed=em)
+        await self.bot.send_log(channel, container=c)
 
     @Cog.listener()
     async def on_member_ban(self, guild: discord.Guild, user: discord.User):
@@ -323,15 +326,15 @@ class GuildLogs(Cog):
             lines.append(f"> **Moderator:** {_format_user(moderator)}")
         lines.append(f"> **Reason:** {reason or 'No reason provided'}")
 
-        em = red_embed(
+        c = red_container(
             title="Member Banned",
             description="\n".join(lines),
+            header=f"-# {user}",
+            footer=f"User ID: {user.id}",
             timestamp=True,
         )
-        em.set_author(name=str(user), icon_url=_avatar_url(user))
-        em.set_footer(text=f"User ID: {user.id}")
 
-        await self.bot.send_log(channel, embed=em)
+        await self.bot.send_log(channel, container=c)
 
     @Cog.listener()
     async def on_member_unban(self, guild: discord.Guild, user: discord.User):
@@ -357,15 +360,15 @@ class GuildLogs(Cog):
             lines.append(f"> **Moderator:** {_format_user(moderator)}")
         lines.append(f"> **Reason:** {reason or 'No reason provided'}")
 
-        em = green_embed(
+        c = green_container(
             title="Member Unbanned",
             description="\n".join(lines),
+            header=f"-# {user}",
+            footer=f"User ID: {user.id}",
             timestamp=True,
         )
-        em.set_author(name=str(user), icon_url=_avatar_url(user))
-        em.set_footer(text=f"User ID: {user.id}")
 
-        await self.bot.send_log(channel, embed=em)
+        await self.bot.send_log(channel, container=c)
 
     @Cog.listener(name="on_member_join")
     async def send_join_log(self, member: discord.Member):
@@ -376,20 +379,20 @@ class GuildLogs(Cog):
         account_age = format_timespan(
             max(0.0, (discord.utils.utcnow() - member.created_at).total_seconds())
         )
-        em = green_embed(
+        c = green_container(
             title="Member Joined",
             description=(
                 f"> **Member:** {_format_user(member)}\n"
                 f"> **Account Created:** {format_date(member.created_at)} ({account_age} ago)\n"
                 f"> **Member Count:** {member.guild.member_count}"
             ),
+            header=f"-# {member}",
+            thumbnail_url=_avatar_url(member),
+            footer=f"User ID: {member.id}",
             timestamp=True,
         )
-        em.set_author(name=str(member), icon_url=_avatar_url(member))
-        em.set_thumbnail(url=_avatar_url(member))
-        em.set_footer(text=f"User ID: {member.id}")
 
-        await self.bot.send_log(channel, embed=em)
+        await self.bot.send_log(channel, container=c)
 
     @Cog.listener()
     async def on_member_remove(self, member: discord.Member):
@@ -427,18 +430,18 @@ class GuildLogs(Cog):
 
         channel = await self._is_enabled(member.guild.id, "mod")
         if channel:
-            em = red_embed(
+            c = red_container(
                 title="<:danger:1268855303768903733> Member Kicked",
                 description=(
                     f"> **Member:** {_format_user(member)}\n"
                     f"> **Moderator:** {_format_user(kicker)}"
                 ),
+                header=f"-# {member}",
+                footer=f"User ID: {member.id}",
                 timestamp=True,
             )
-            em.set_author(name=str(member), icon_url=_avatar_url(member))
-            em.set_footer(text=f"User ID: {member.id}")
 
-            await self.bot.send_log(channel, embed=em)
+            await self.bot.send_log(channel, container=c)
 
         async with self.lock:
             self.recent_kicks[member.guild.id].add(member.id)
@@ -463,23 +466,21 @@ class GuildLogs(Cog):
             _truncate(" ".join(role_mentions), 1024) if role_mentions else "No roles"
         )
 
-        em = red_embed(
+        c = red_container(
             title="Member Left",
             description=(
                 f"> **Member:** {_format_user(member)}\n"
                 f"> **Joined:** {format_date(member.joined_at) if member.joined_at else 'Unknown'}\n"
                 f"> **Member Count:** {member.guild.member_count}"
             ),
+            header=f"-# {member}",
+            fields=[(f"Roles ({len(role_mentions)})", roles_text)],
+            thumbnail_url=_avatar_url(member),
+            footer=f"User ID: {member.id}",
             timestamp=True,
         )
-        em.add_field(
-            name=f"Roles ({len(role_mentions)})", value=roles_text, inline=False
-        )
-        em.set_author(name=str(member), icon_url=_avatar_url(member))
-        em.set_thumbnail(url=_avatar_url(member))
-        em.set_footer(text=f"User ID: {member.id}")
 
-        await self.bot.send_log(channel, embed=em)
+        await self.bot.send_log(channel, container=c)
 
     @Cog.listener(name="on_member_update")
     async def member_role_update(self, before: discord.Member, after: discord.Member):
@@ -503,17 +504,15 @@ class GuildLogs(Cog):
         if removed:
             lines.append(f"> **Removed:** {_format_mentions(removed)}")
 
-        em = await guild_embed(
-            self.bot.db,
-            before.guild.id,
+        c = make_container(
             title="Member Roles Updated",
             description="\n".join(lines),
+            header=f"-# {after}",
+            footer=f"User ID: {after.id}",
             timestamp=True,
         )
-        em.set_author(name=str(after), icon_url=_avatar_url(after))
-        em.set_footer(text=f"User ID: {after.id}")
 
-        await self.bot.send_log(channel, embed=em)
+        await self.bot.send_log(channel, container=c)
 
     @Cog.listener(name="on_member_update")
     async def member_nickname_update(
@@ -529,19 +528,19 @@ class GuildLogs(Cog):
         before_nick = escape_markdown(before.nick) if before.nick else "*None*"
         after_nick = escape_markdown(after.nick) if after.nick else "*None*"
 
-        em = orange_embed(
+        c = orange_container(
             title="Nickname Updated",
             description=(
                 f"> **Member:** {_format_user(after)}\n"
                 f"> **Before:** {before_nick}\n"
                 f"> **After:** {after_nick}"
             ),
+            header=f"-# {after}",
+            footer=f"User ID: {after.id}",
             timestamp=True,
         )
-        em.set_author(name=str(after), icon_url=_avatar_url(after))
-        em.set_footer(text=f"User ID: {after.id}")
 
-        await self.bot.send_log(channel, embed=em)
+        await self.bot.send_log(channel, container=c)
 
     @Cog.listener()
     async def on_voice_state_update(
@@ -558,40 +557,43 @@ class GuildLogs(Cog):
             return
 
         if before.channel is None and after.channel is not None:
-            em = green_embed(
+            c = green_container(
                 title="Voice Channel Joined",
                 description=(
                     f"> **Member:** {_format_user(member)}\n"
                     f"> **Channel:** {after.channel.mention}"
                 ),
+                header=f"-# {member}",
+                footer=f"User ID: {member.id}",
                 timestamp=True,
             )
         elif after.channel is None and before.channel is not None:
-            em = red_embed(
+            c = red_container(
                 title="Voice Channel Left",
                 description=(
                     f"> **Member:** {_format_user(member)}\n"
                     f"> **Channel:** {before.channel.mention}"
                 ),
+                header=f"-# {member}",
+                footer=f"User ID: {member.id}",
                 timestamp=True,
             )
         else:
             before_mention = before.channel.mention if before.channel else "Unknown"
             after_mention = after.channel.mention if after.channel else "Unknown"
-            em = orange_embed(
+            c = orange_container(
                 title="Voice Channel Moved",
                 description=(
                     f"> **Member:** {_format_user(member)}\n"
                     f"> **From:** {before_mention}\n"
                     f"> **To:** {after_mention}"
                 ),
+                header=f"-# {member}",
+                footer=f"User ID: {member.id}",
                 timestamp=True,
             )
 
-        em.set_author(name=str(member), icon_url=_avatar_url(member))
-        em.set_footer(text=f"User ID: {member.id}")
-
-        await self.bot.send_log(channel, embed=em)
+        await self.bot.send_log(channel, container=c)
 
     @Cog.listener()
     async def on_guild_role_create(self, role: discord.Role):
@@ -599,7 +601,7 @@ class GuildLogs(Cog):
         if not channel:
             return
 
-        em = green_embed(
+        c = green_container(
             title="Role Created",
             description=(
                 f"> **Role:** {role.mention} (`{role.id}`)\n"
@@ -607,11 +609,11 @@ class GuildLogs(Cog):
                 f"> **Color:** `{role.color}`\n"
                 f"> **Hoisted:** `{role.hoist}` · **Mentionable:** `{role.mentionable}`"
             ),
+            footer=f"Role ID: {role.id}",
             timestamp=True,
         )
-        em.set_footer(text=f"Role ID: {role.id}")
 
-        await self.bot.send_log(channel, embed=em)
+        await self.bot.send_log(channel, container=c)
 
     @Cog.listener()
     async def on_guild_role_delete(self, role: discord.Role):
@@ -619,18 +621,18 @@ class GuildLogs(Cog):
         if not channel:
             return
 
-        em = red_embed(
+        c = red_container(
             title="Role Deleted",
             description=(
                 f"> **Name:** {escape_markdown(role.name)}\n"
                 f"> **Color:** `{role.color}`\n"
                 f"> **Role ID:** `{role.id}`"
             ),
+            footer=f"Role ID: {role.id}",
             timestamp=True,
         )
-        em.set_footer(text=f"Role ID: {role.id}")
 
-        await self.bot.send_log(channel, embed=em)
+        await self.bot.send_log(channel, container=c)
 
     @Cog.listener(name="on_guild_role_update")
     async def guild_role_update(self, before: discord.Role, after: discord.Role):
@@ -638,49 +640,27 @@ class GuildLogs(Cog):
         if not channel:
             return
 
-        em = orange_embed(
-            title="Role Updated",
-            description=f"> **Role:** {after.mention} (`{after.id}`)",
-            timestamp=True,
-        )
+        fields: list[tuple[str, str]] = []
 
         if before.name != after.name:
-            em.add_field(
-                name="Name",
-                value=f"`{before.name}` ➜ `{after.name}`",
-                inline=False,
-            )
+            fields.append(("Name", f"`{before.name}` ➜ `{after.name}`"))
 
         if before.color != after.color:
-            em.add_field(
-                name="Color",
-                value=f"`{before.color}` ➜ `{after.color}`",
-                inline=False,
-            )
+            fields.append(("Color", f"`{before.color}` ➜ `{after.color}`"))
 
         if before.hoist != after.hoist:
-            em.add_field(
-                name="Hoisted",
-                value=f"`{before.hoist}` ➜ `{after.hoist}`",
-                inline=False,
-            )
+            fields.append(("Hoisted", f"`{before.hoist}` ➜ `{after.hoist}`"))
 
         if before.mentionable != after.mentionable:
-            em.add_field(
-                name="Mentionable",
-                value=f"`{before.mentionable}` ➜ `{after.mentionable}`",
-                inline=False,
+            fields.append(
+                ("Mentionable", f"`{before.mentionable}` ➜ `{after.mentionable}`")
             )
 
         # Ignore single-step position shifts when nothing else changed to avoid noise.
         if before.position != after.position and (
-            abs(before.position - after.position) > 1 or em.fields
+            abs(before.position - after.position) > 1 or fields
         ):
-            em.add_field(
-                name="Position",
-                value=f"`{before.position}` ➜ `{after.position}`",
-                inline=False,
-            )
+            fields.append(("Position", f"`{before.position}` ➜ `{after.position}`"))
 
         if before.permissions != after.permissions:
             before_perms = dict(before.permissions)
@@ -691,17 +671,19 @@ class GuildLogs(Cog):
                 if before_perms[name] != after_perms[name]
             ]
             if perm_lines:
-                em.add_field(
-                    name="Permissions",
-                    value=_truncate("\n".join(perm_lines), 1024),
-                    inline=False,
-                )
+                fields.append(("Permissions", _truncate("\n".join(perm_lines), 1024)))
 
-        if not em.fields:
+        if not fields:
             return
 
-        em.set_footer(text=f"Role ID: {before.id}")
-        await self.bot.send_log(channel, embed=em)
+        c = orange_container(
+            title="Role Updated",
+            description=f"> **Role:** {after.mention} (`{after.id}`)",
+            fields=fields,
+            footer=f"Role ID: {before.id}",
+            timestamp=True,
+        )
+        await self.bot.send_log(channel, container=c)
 
     @Cog.listener(name="on_guild_update")
     async def guild_update_log(self, before: discord.Guild, after: discord.Guild):
@@ -709,118 +691,116 @@ class GuildLogs(Cog):
         if not channel:
             return
 
-        em = orange_embed(
-            title="Server Updated",
-            timestamp=True,
-        )
-        em.set_author(name=after.name, icon_url=_guild_icon(after))
-        em.set_footer(text=f"Server ID: {after.id}")
+        fields: list[tuple[str, str]] = []
 
         if before.afk_channel != after.afk_channel:
-            em.add_field(
-                name="AFK Channel",
-                value=f"`{before.afk_channel}` ➜ `{after.afk_channel}`",
-                inline=False,
+            fields.append(
+                ("AFK Channel", f"`{before.afk_channel}` ➜ `{after.afk_channel}`")
             )
 
         if before.afk_timeout != after.afk_timeout:
-            em.add_field(
-                name="AFK Timeout",
-                value=f"`{format_timespan(before.afk_timeout)}` ➜ `{format_timespan(after.afk_timeout)}`",
-                inline=False,
+            fields.append(
+                (
+                    "AFK Timeout",
+                    f"`{format_timespan(before.afk_timeout)}` ➜ `{format_timespan(after.afk_timeout)}`",
+                )
             )
 
         if before.banner != after.banner:
-            em.add_field(
-                name="Banner",
-                value=(
+            fields.append(
+                (
+                    "Banner",
                     f"{'`None`' if before.banner is None else f'[Before]({before.banner.url})'} ➜ "
-                    f"{'`None`' if after.banner is None else f'[After]({after.banner.url})'}"
-                ),
-                inline=False,
+                    f"{'`None`' if after.banner is None else f'[After]({after.banner.url})'}",
+                )
             )
 
         if before.default_notifications != after.default_notifications:
-            em.add_field(
-                name="Default Notifications",
-                value=f"`{_format_enum(before.default_notifications)}` ➜ `{_format_enum(after.default_notifications)}`",
-                inline=False,
+            fields.append(
+                (
+                    "Default Notifications",
+                    f"`{_format_enum(before.default_notifications)}` ➜ `{_format_enum(after.default_notifications)}`",
+                )
             )
 
         if before.description != after.description:
-            em.add_field(
-                name="Description",
-                value=(
+            fields.append(
+                (
+                    "Description",
                     f"{_format_text_block(before.description, limit=450)} ➜ "
-                    f"{_format_text_block(after.description, limit=450)}"
-                ),
-                inline=False,
+                    f"{_format_text_block(after.description, limit=450)}",
+                )
             )
 
         if before.icon != after.icon:
-            em.add_field(
-                name="Icon",
-                value=(
+            fields.append(
+                (
+                    "Icon",
                     f"{'`None`' if before.icon is None else f'[Before]({before.icon.url})'} ➜ "
-                    f"{'`None`' if after.icon is None else f'[After]({after.icon.url})'}"
-                ),
-                inline=False,
+                    f"{'`None`' if after.icon is None else f'[After]({after.icon.url})'}",
+                )
             )
 
         if before.mfa_level != after.mfa_level:
-            em.add_field(
-                name="2FA Requirement",
-                value=f"`{before.mfa_level == 1}` ➜ `{after.mfa_level == 1}`",
-                inline=False,
+            fields.append(
+                (
+                    "2FA Requirement",
+                    f"`{before.mfa_level == 1}` ➜ `{after.mfa_level == 1}`",
+                )
             )
 
         if before.name != after.name:
-            em.add_field(
-                name="Name", value=f"`{before.name}` ➜ `{after.name}`", inline=False
-            )
+            fields.append(("Name", f"`{before.name}` ➜ `{after.name}`"))
 
         if before.owner != after.owner:
-            em.add_field(
-                name="Owner",
-                value=f"{_format_user(before.owner)} ➜ {_format_user(after.owner)}",
-                inline=False,
+            fields.append(
+                ("Owner", f"{_format_user(before.owner)} ➜ {_format_user(after.owner)}")
             )
 
         if before.public_updates_channel != after.public_updates_channel:
-            em.add_field(
-                name="Community Updates Channel",
-                value=f"`{before.public_updates_channel}` ➜ `{after.public_updates_channel}`",
-                inline=False,
+            fields.append(
+                (
+                    "Community Updates Channel",
+                    f"`{before.public_updates_channel}` ➜ `{after.public_updates_channel}`",
+                )
             )
 
         if before.rules_channel != after.rules_channel:
-            em.add_field(
-                name="Rules Channel",
-                value=f"`{before.rules_channel}` ➜ `{after.rules_channel}`",
-                inline=False,
+            fields.append(
+                (
+                    "Rules Channel",
+                    f"`{before.rules_channel}` ➜ `{after.rules_channel}`",
+                )
             )
 
         if before.splash != after.splash:
-            em.add_field(
-                name="Invite Splash",
-                value=(
+            fields.append(
+                (
+                    "Invite Splash",
                     f"{'`None`' if before.splash is None else f'[Before]({before.splash.url})'} ➜ "
-                    f"{'`None`' if after.splash is None else f'[After]({after.splash.url})'}"
-                ),
-                inline=False,
+                    f"{'`None`' if after.splash is None else f'[After]({after.splash.url})'}",
+                )
             )
 
         if before.system_channel != after.system_channel:
-            em.add_field(
-                name="System Channel",
-                value=f"`{before.system_channel}` ➜ `{after.system_channel}`",
-                inline=False,
+            fields.append(
+                (
+                    "System Channel",
+                    f"`{before.system_channel}` ➜ `{after.system_channel}`",
+                )
             )
 
-        if not em.fields:
+        if not fields:
             return
 
-        await self.bot.send_log(channel, embed=em)
+        c = orange_container(
+            title="Server Updated",
+            header=f"-# {after.name}",
+            fields=fields,
+            footer=f"Server ID: {after.id}",
+            timestamp=True,
+        )
+        await self.bot.send_log(channel, container=c)
 
     @Cog.listener()
     async def on_guild_emojis_update(
@@ -843,22 +823,13 @@ class GuildLogs(Cog):
                 continue
 
             if old is None:
-                em = green_embed(title="Emoji Created", timestamp=True)
+                title, builder = "Emoji Created", green_container
             elif new is None:
-                em = red_embed(title="Emoji Deleted", timestamp=True)
+                title, builder = "Emoji Deleted", red_container
             else:
-                em = orange_embed(title="Emoji Updated", timestamp=True)
+                title, builder = "Emoji Updated", orange_container
 
-            em.description = (
-                f"> **Emoji:** {emoji} (`:{emoji.name}:`)\n"
-                f"> **Emoji ID:** `{emoji.id}`\n"
-                f"> **Created by:** {emoji.user or 'Unknown'}\n"
-                f"> **Created at:** {format_date(emoji.created_at)}\n"
-                f"> **URL:** [View Image]({emoji.url})"
-            )
-            em.set_thumbnail(url=emoji.url)
-            em.set_footer(text=f"Emoji ID: {emoji.id}")
-
+            fields: list[tuple[str, str]] = []
             if old is not None and new is not None:
                 changes = (
                     ("Name", "name"),
@@ -871,12 +842,23 @@ class GuildLogs(Cog):
                     old_value = getattr(old, attribute, None)
                     new_value = getattr(new, attribute, None)
                     if old_value != new_value:
-                        em.add_field(
-                            name=label,
-                            value=f"`{old_value}` ➜ `{new_value}`",
-                            inline=False,
-                        )
-            await self.bot.send_log(channel, embed=em)
+                        fields.append((label, f"`{old_value}` ➜ `{new_value}`"))
+
+            c = builder(
+                title=title,
+                description=(
+                    f"> **Emoji:** {emoji} (`:{emoji.name}:`)\n"
+                    f"> **Emoji ID:** `{emoji.id}`\n"
+                    f"> **Created by:** {emoji.user or 'Unknown'}\n"
+                    f"> **Created at:** {format_date(emoji.created_at)}\n"
+                    f"> **URL:** [View Image]({emoji.url})"
+                ),
+                fields=fields or None,
+                thumbnail_url=emoji.url,
+                footer=f"Emoji ID: {emoji.id}",
+                timestamp=True,
+            )
+            await self.bot.send_log(channel, container=c)
 
     @Cog.listener()
     async def on_guild_stickers_update(
@@ -899,23 +881,13 @@ class GuildLogs(Cog):
                 continue
 
             if old is None:
-                em = green_embed(title="Sticker Created", timestamp=True)
+                title, builder = "Sticker Created", green_container
             elif new is None:
-                em = red_embed(title="Sticker Deleted", timestamp=True)
+                title, builder = "Sticker Deleted", red_container
             else:
-                em = orange_embed(title="Sticker Updated", timestamp=True)
+                title, builder = "Sticker Updated", orange_container
 
-            em.description = (
-                f"> **Sticker:** {escape_markdown(sticker.name)}\n"
-                f"> **Sticker ID:** `{sticker.id}`\n"
-                f"> **Format:** `{_format_enum(sticker.format)}`\n"
-                f"> **Created by:** {sticker.user or 'Unknown'}\n"
-                f"> **Created at:** {format_date(sticker.created_at)}\n"
-                f"> **URL:** [View Sticker]({sticker.url})"
-            )
-            em.set_thumbnail(url=sticker.url)
-            em.set_footer(text=f"Sticker ID: {sticker.id}")
-
+            fields: list[tuple[str, str]] = []
             if old is not None and new is not None:
                 changes = (
                     ("Name", "name"),
@@ -927,12 +899,24 @@ class GuildLogs(Cog):
                     old_value = getattr(old, attribute, None)
                     new_value = getattr(new, attribute, None)
                     if old_value != new_value:
-                        em.add_field(
-                            name=label,
-                            value=f"`{old_value}` ➜ `{new_value}`",
-                            inline=False,
-                        )
-            await self.bot.send_log(channel, embed=em)
+                        fields.append((label, f"`{old_value}` ➜ `{new_value}`"))
+
+            c = builder(
+                title=title,
+                description=(
+                    f"> **Sticker:** {escape_markdown(sticker.name)}\n"
+                    f"> **Sticker ID:** `{sticker.id}`\n"
+                    f"> **Format:** `{_format_enum(sticker.format)}`\n"
+                    f"> **Created by:** {sticker.user or 'Unknown'}\n"
+                    f"> **Created at:** {format_date(sticker.created_at)}\n"
+                    f"> **URL:** [View Sticker]({sticker.url})"
+                ),
+                fields=fields or None,
+                thumbnail_url=sticker.url,
+                footer=f"Sticker ID: {sticker.id}",
+                timestamp=True,
+            )
+            await self.bot.send_log(channel, container=c)
 
     @Cog.listener()
     async def on_guild_channel_create(self, channel: discord.abc.GuildChannel):
@@ -945,19 +929,19 @@ class GuildLogs(Cog):
             if isinstance(channel, discord.CategoryChannel)
             else "Channel Created"
         )
-        em = green_embed(
+        c = green_container(
             title=title,
             description=(
                 f"> **Channel:** {channel.mention} (`{channel.id}`)\n"
                 f"> **Type:** `{_format_enum(channel.type)}`\n"
                 f"> **Category:** {channel.category.name if channel.category else 'None'}"
             ),
+            header=f"-# {channel.guild.name}",
+            footer=f"Channel ID: {channel.id}",
             timestamp=True,
         )
-        em.set_author(name=channel.guild.name, icon_url=_guild_icon(channel.guild))
-        em.set_footer(text=f"Channel ID: {channel.id}")
 
-        await self.bot.send_log(log_channel, embed=em)
+        await self.bot.send_log(log_channel, container=c)
 
     @Cog.listener()
     async def on_guild_channel_delete(self, channel: discord.abc.GuildChannel):
@@ -970,7 +954,7 @@ class GuildLogs(Cog):
             if isinstance(channel, discord.CategoryChannel)
             else "Channel Deleted"
         )
-        em = red_embed(
+        c = red_container(
             title=title,
             description=(
                 f"> **Name:** {escape_markdown(channel.name)}\n"
@@ -978,12 +962,12 @@ class GuildLogs(Cog):
                 f"> **Category:** {channel.category.name if channel.category else 'None'}\n"
                 f"> **Channel ID:** `{channel.id}`"
             ),
+            header=f"-# {channel.guild.name}",
+            footer=f"Channel ID: {channel.id}",
             timestamp=True,
         )
-        em.set_author(name=channel.guild.name, icon_url=_guild_icon(channel.guild))
-        em.set_footer(text=f"Channel ID: {channel.id}")
 
-        await self.bot.send_log(log_channel, embed=em)
+        await self.bot.send_log(log_channel, container=c)
 
     @Cog.listener()
     async def on_guild_channel_update(
@@ -995,73 +979,61 @@ class GuildLogs(Cog):
         if not channel:
             return
 
-        em = orange_embed(
-            title="Channel Updated",
-            description=f"> **Channel:** {after.mention} (`{after.id}`)",
-            timestamp=True,
-        )
-        em.set_author(name=after.guild.name, icon_url=_guild_icon(after.guild))
-        em.set_footer(text=f"Channel ID: {after.id}")
+        fields: list[tuple[str, str]] = []
 
         if before.name != after.name:
-            em.add_field(
-                name="Name",
-                value=f"`{before.name}` ➜ `{after.name}`",
-                inline=False,
-            )
+            fields.append(("Name", f"`{before.name}` ➜ `{after.name}`"))
         if before.category != after.category:
-            em.add_field(
-                name="Category",
-                value=f"`{before.category}` ➜ `{after.category}`",
-                inline=False,
-            )
+            fields.append(("Category", f"`{before.category}` ➜ `{after.category}`"))
         if before.permissions_synced != after.permissions_synced:
-            em.add_field(
-                name="Permissions Synced",
-                value=f"`{before.permissions_synced}` ➜ `{after.permissions_synced}`",
-                inline=False,
+            fields.append(
+                (
+                    "Permissions Synced",
+                    f"`{before.permissions_synced}` ➜ `{after.permissions_synced}`",
+                )
             )
         if before.position != after.position and (
-            abs(before.position - after.position) > 1 or em.fields
+            abs(before.position - after.position) > 1 or fields
         ):
-            em.add_field(
-                name="Position",
-                value=f"`{before.position}` ➜ `{after.position}`",
-                inline=False,
-            )
+            fields.append(("Position", f"`{before.position}` ➜ `{after.position}`"))
         if isinstance(before, discord.TextChannel) and isinstance(
             after, discord.TextChannel
         ):
             if before.topic != after.topic:
-                em.add_field(
-                    name="Topic",
-                    value=(
+                fields.append(
+                    (
+                        "Topic",
                         f"{_format_text_block(before.topic, limit=450)} ➜ "
-                        f"{_format_text_block(after.topic, limit=450)}"
-                    ),
-                    inline=False,
+                        f"{_format_text_block(after.topic, limit=450)}",
+                    )
                 )
             if before.slowmode_delay != after.slowmode_delay:
-                em.add_field(
-                    name="Slowmode",
-                    value=f"`{format_timespan(before.slowmode_delay)}` ➜ `{format_timespan(after.slowmode_delay)}`",
-                    inline=False,
+                fields.append(
+                    (
+                        "Slowmode",
+                        f"`{format_timespan(before.slowmode_delay)}` ➜ `{format_timespan(after.slowmode_delay)}`",
+                    )
                 )
             if before.is_nsfw() != after.is_nsfw():
-                em.add_field(
-                    name="NSFW",
-                    value=f"`{before.is_nsfw()}` ➜ `{after.is_nsfw()}`",
-                    inline=False,
-                )
+                fields.append(("NSFW", f"`{before.is_nsfw()}` ➜ `{after.is_nsfw()}`"))
             if before.is_news() != after.is_news():
-                em.add_field(
-                    name="Announcement Channel",
-                    value=f"`{before.is_news()}` ➜ `{after.is_news()}`",
-                    inline=False,
+                fields.append(
+                    (
+                        "Announcement Channel",
+                        f"`{before.is_news()}` ➜ `{after.is_news()}`",
+                    )
                 )
 
-        if em.fields:
-            await self.bot.send_log(channel, embed=em)
+        if fields:
+            c = orange_container(
+                title="Channel Updated",
+                description=f"> **Channel:** {after.mention} (`{after.id}`)",
+                header=f"-# {after.guild.name}",
+                fields=fields,
+                footer=f"Channel ID: {after.id}",
+                timestamp=True,
+            )
+            await self.bot.send_log(channel, container=c)
 
     @Cog.listener()
     async def on_integration_create(self, integration: discord.Integration):
@@ -1069,7 +1041,12 @@ class GuildLogs(Cog):
         if not channel:
             return
 
-        em = green_embed(
+        footer = (
+            str(integration.user)
+            if integration.user is not None
+            else f"Integration ID: {integration.id}"
+        )
+        c = green_container(
             title="Integration Created",
             description=(
                 f"> **Name:** {escape_markdown(integration.name)}\n"
@@ -1078,16 +1055,11 @@ class GuildLogs(Cog):
                 f"> **Added by:** {_format_user(integration.user)}\n"
                 f"> **Integration ID:** `{integration.id}`"
             ),
+            footer=footer,
             timestamp=True,
         )
-        if integration.user is not None:
-            em.set_footer(
-                text=str(integration.user), icon_url=_avatar_url(integration.user)
-            )
-        else:
-            em.set_footer(text=f"Integration ID: {integration.id}")
 
-        await self.bot.send_log(channel, embed=em)
+        await self.bot.send_log(channel, container=c)
 
     @Cog.listener()
     async def on_integration_update(self, integration: discord.Integration):
@@ -1095,7 +1067,12 @@ class GuildLogs(Cog):
         if not channel:
             return
 
-        em = orange_embed(
+        footer = (
+            str(integration.user)
+            if integration.user is not None
+            else f"Integration ID: {integration.id}"
+        )
+        c = orange_container(
             title="Integration Updated",
             description=(
                 f"> **Name:** {escape_markdown(integration.name)}\n"
@@ -1104,16 +1081,11 @@ class GuildLogs(Cog):
                 f"> **User:** {_format_user(integration.user)}\n"
                 f"> **Integration ID:** `{integration.id}`"
             ),
+            footer=footer,
             timestamp=True,
         )
-        if integration.user is not None:
-            em.set_footer(
-                text=str(integration.user), icon_url=_avatar_url(integration.user)
-            )
-        else:
-            em.set_footer(text=f"Integration ID: {integration.id}")
 
-        await self.bot.send_log(channel, embed=em)
+        await self.bot.send_log(channel, container=c)
 
     @Cog.listener()
     async def on_raw_integration_delete(
@@ -1124,21 +1096,23 @@ class GuildLogs(Cog):
             return
 
         guild = self.bot.get_guild(payload.guild_id)
-        em = red_embed(
+        footer = (
+            guild.name
+            if guild is not None
+            else f"Integration ID: {payload.integration_id}"
+        )
+        c = red_container(
             title="Integration Deleted",
             description=(
                 f"> **Integration ID:** `{payload.integration_id}`\n"
                 f"> **Application ID:** `{payload.application_id or 'None'}`\n"
                 f"> **Server ID:** `{payload.guild_id}`"
             ),
+            footer=footer,
             timestamp=True,
         )
-        if guild is not None:
-            em.set_footer(text=guild.name, icon_url=_guild_icon(guild))
-        else:
-            em.set_footer(text=f"Integration ID: {payload.integration_id}")
 
-        await self.bot.send_log(channel, embed=em)
+        await self.bot.send_log(channel, container=c)
 
     def _automod_rule_description(self, rule: discord.AutoModRule) -> str:
         return (
@@ -1157,14 +1131,14 @@ class GuildLogs(Cog):
         if not channel:
             return
 
-        em = green_embed(
+        c = green_container(
             title="AutoMod Rule Created",
             description=self._automod_rule_description(rule),
+            thumbnail_url=_guild_icon(rule.guild),
+            footer=f"Rule ID: {rule.id}",
             timestamp=True,
         )
-        em.set_thumbnail(url=_guild_icon(rule.guild))
-        em.set_footer(text=f"Rule ID: {rule.id}")
-        await self.bot.send_log(channel, embed=em)
+        await self.bot.send_log(channel, container=c)
 
     @Cog.listener()
     async def on_automod_rule_update(self, rule: discord.AutoModRule):
@@ -1172,14 +1146,14 @@ class GuildLogs(Cog):
         if not channel:
             return
 
-        em = orange_embed(
+        c = orange_container(
             title="AutoMod Rule Updated",
             description=self._automod_rule_description(rule),
+            thumbnail_url=_guild_icon(rule.guild),
+            footer=f"Rule ID: {rule.id}",
             timestamp=True,
         )
-        em.set_thumbnail(url=_guild_icon(rule.guild))
-        em.set_footer(text=f"Rule ID: {rule.id}")
-        await self.bot.send_log(channel, embed=em)
+        await self.bot.send_log(channel, container=c)
 
     @Cog.listener()
     async def on_automod_rule_delete(self, rule: discord.AutoModRule):
@@ -1187,14 +1161,14 @@ class GuildLogs(Cog):
         if not channel:
             return
 
-        em = red_embed(
+        c = red_container(
             title="AutoMod Rule Deleted",
             description=self._automod_rule_description(rule),
+            thumbnail_url=_guild_icon(rule.guild),
+            footer=f"Rule ID: {rule.id}",
             timestamp=True,
         )
-        em.set_thumbnail(url=_guild_icon(rule.guild))
-        em.set_footer(text=f"Rule ID: {rule.id}")
-        await self.bot.send_log(channel, embed=em)
+        await self.bot.send_log(channel, container=c)
 
     @Cog.listener()
     async def on_automod_action(self, execution: discord.AutoModAction):
@@ -1213,7 +1187,7 @@ class GuildLogs(Cog):
             else (f"<#{execution.channel_id}>" if execution.channel_id else "Unknown")
         )
 
-        em = red_embed(
+        c = red_container(
             title="AutoMod Action Taken",
             description=(
                 f"> **Action:** `{_format_enum(execution.action.type)}`\n"
@@ -1224,28 +1198,16 @@ class GuildLogs(Cog):
                 f"> **Message ID:** `{execution.message_id or 'None'}`\n"
                 f"> **Alert Message ID:** `{execution.alert_system_message_id or 'None'}`"
             ),
+            fields=[
+                ("Matched Keyword", _format_text_block(execution.matched_keyword)),
+                ("Matched Content", _format_text_block(execution.matched_content)),
+                ("Message Content", _format_text_block(execution.content)),
+            ],
+            thumbnail_url=_guild_icon(execution.guild),
+            footer=f"User ID: {execution.user_id} · Rule ID: {execution.rule_id}",
             timestamp=True,
         )
-        em.add_field(
-            name="Matched Keyword",
-            value=_format_text_block(execution.matched_keyword),
-            inline=True,
-        )
-        em.add_field(
-            name="Matched Content",
-            value=_format_text_block(execution.matched_content),
-            inline=True,
-        )
-        em.add_field(
-            name="Message Content",
-            value=_format_text_block(execution.content),
-            inline=False,
-        )
-        em.set_thumbnail(url=_guild_icon(execution.guild))
-        em.set_footer(
-            text=f"User ID: {execution.user_id} · Rule ID: {execution.rule_id}"
-        )
-        await self.bot.send_log(channel, embed=em)
+        await self.bot.send_log(channel, container=c)
 
     @Cog.listener()
     async def on_invite_create(self, invite: discord.Invite):
@@ -1264,7 +1226,7 @@ class GuildLogs(Cog):
         max_uses = "Unlimited" if not invite.max_uses else str(invite.max_uses)
         expires = format_date(invite.expires_at) if invite.expires_at else "Never"
 
-        em = green_embed(
+        c = green_container(
             title="Invite Created",
             description=(
                 f"> **Code:** `{invite.code}`\n"
@@ -1273,15 +1235,12 @@ class GuildLogs(Cog):
                 f"> **Max Uses:** `{max_uses}`\n"
                 f"> **Expires:** {expires}"
             ),
+            header=f"-# {invite.inviter}" if invite.inviter else None,
+            footer=f"Invite Code: {invite.code}",
             timestamp=True,
         )
-        if invite.inviter:
-            em.set_author(
-                name=str(invite.inviter), icon_url=_avatar_url(invite.inviter)
-            )
-        em.set_footer(text=f"Invite Code: {invite.code}")
 
-        await self.bot.send_log(channel, embed=em)
+        await self.bot.send_log(channel, container=c)
 
     @Cog.listener()
     async def on_invite_delete(self, invite: discord.Invite):
@@ -1297,20 +1256,17 @@ class GuildLogs(Cog):
             if hasattr(invite.channel, "mention")
             else str(invite.channel or "Unknown")
         )
-        em = red_embed(
+        c = red_container(
             title="Invite Deleted",
             description=(
                 f"> **Code:** `{invite.code}`\n> **Channel:** {invite_channel}"
             ),
+            header=f"-# {invite.inviter}" if invite.inviter else None,
+            footer=f"Invite Code: {invite.code}",
             timestamp=True,
         )
-        if invite.inviter:
-            em.set_author(
-                name=str(invite.inviter), icon_url=_avatar_url(invite.inviter)
-            )
-        em.set_footer(text=f"Invite Code: {invite.code}")
 
-        await self.bot.send_log(channel, embed=em)
+        await self.bot.send_log(channel, container=c)
 
 
 async def setup(bot: Lucent) -> None:

@@ -23,7 +23,7 @@ from discord.ext.commands import Context
 
 from core.bot import Lucent
 from core.cog import Cog
-from utils.embed import ctx_embed
+from utils.container import green_view, normal_view, orange_view, red_view
 from utils.formats import TabularData, plural
 
 if TYPE_CHECKING:
@@ -75,13 +75,21 @@ class Dev(Cog, emoji=1268856867585658981):
                 f"Update failed (exit {process.returncode}):\n{details}\nThe bot is still running.",
                 1900,
             ):
-                await ctx.send(_code_block(page, language="text"))
+                await ctx.send(
+                    view=red_view(
+                        description=f"{self.bot.no} {_code_block(page, language='text')}"
+                    )
+                )
             return
 
         details = output or "Update complete."
         for page in _paginate(details, 1900):
-            await ctx.send(_code_block(page, language="text"))
-        await ctx.send("Restarting the bot…")
+            await ctx.send(
+                view=normal_view(description=_code_block(page, language="text"))
+            )
+        await ctx.send(
+            view=orange_view(description=f"{self.bot.yes} Restarting the bot…")
+        )
         await self.bot.close()
 
     @commands.command(name="eval", hidden=True)
@@ -114,9 +122,8 @@ class Dev(Cog, emoji=1268856867585658981):
             )
         except Exception as exc:
             return await ctx.send(
-                embed=await ctx_embed(
-                    ctx,
-                    title="Error",
+                view=red_view(
+                    title=f"{self.bot.no} Error",
                     description=_code_block(f"{type(exc).__name__}: {exc}"),
                 )
             )
@@ -127,9 +134,8 @@ class Dev(Cog, emoji=1268856867585658981):
                 result = await env["_dev_eval"]()
         except Exception:
             return await ctx.send(
-                embed=await ctx_embed(
-                    ctx,
-                    title="Error",
+                view=red_view(
+                    title=f"{self.bot.no} Error",
                     description=_code_block(stdout.getvalue() + traceback.format_exc()),
                 )
             )
@@ -138,10 +144,14 @@ class Dev(Cog, emoji=1268856867585658981):
         if result is not None:
             output = f"{output}{result!r}"
         if not output:
-            return await ctx.send("Evaluated successfully (no output).")
+            return await ctx.send(
+                view=green_view(
+                    description=f"{self.bot.yes} Evaluated successfully (no output)."
+                )
+            )
 
         for page in _paginate(output):
-            await ctx.send(embed=await ctx_embed(ctx, description=_code_block(page)))
+            await ctx.send(view=normal_view(description=_code_block(page)))
 
     @commands.command(name="sql", hidden=True)
     @commands.is_owner()
@@ -150,7 +160,9 @@ class Dev(Cog, emoji=1268856867585658981):
         query = _cleanup_code(query)
 
         if not self.bot.db:
-            return await ctx.send("Database unavailable.")
+            return await ctx.send(
+                view=red_view(description=f"{self.bot.no} Database unavailable.")
+            )
 
         try:
             start = time.perf_counter()
@@ -161,12 +173,23 @@ class Dev(Cog, emoji=1268856867585658981):
                 start = time.perf_counter()
                 status = await self.bot.db.execute(query)
                 elapsed = (time.perf_counter() - start) * 1000.0
-                return await ctx.send(f"`{elapsed:.2f}ms: {status}`")
+                return await ctx.send(
+                    view=green_view(
+                        description=f"{self.bot.yes} `{elapsed:.2f}ms: {status}`"
+                    )
+                )
             except Exception:
-                return await ctx.send(_code_block(traceback.format_exc()))
+                return await ctx.send(
+                    view=red_view(
+                        title=f"{self.bot.no} SQL Error",
+                        description=_code_block(traceback.format_exc()),
+                    )
+                )
 
         if not results:
-            return await ctx.send(f"`{elapsed:.2f}ms: no rows returned`")
+            return await ctx.send(
+                view=normal_view(description=f"`{elapsed:.2f}ms: no rows returned`")
+            )
 
         table = TabularData()
         table.set_columns(list(results[0].keys()))
@@ -178,14 +201,16 @@ class Dev(Cog, emoji=1268856867585658981):
         )
         if len(rendered) > 2000:
             await ctx.send(
+                view=normal_view(
+                    description=f"*Returned {plural(len(results)):row} in {elapsed:.2f}ms*"
+                ),
                 file=discord.File(
                     io.BytesIO(rendered_table.encode("utf-8")),
                     filename="results.txt",
-                )
+                ),
             )
-            await ctx.send(f"*Returned {plural(len(results)):row} in {elapsed:.2f}ms*")
         else:
-            await ctx.send(rendered)
+            await ctx.send(view=normal_view(description=rendered))
 
     @commands.command(name="botlogs", hidden=True)
     @commands.is_owner()
@@ -194,10 +219,16 @@ class Dev(Cog, emoji=1268856867585658981):
         try:
             contents = Path("bot.log").read_text(encoding="utf-8", errors="replace")
         except OSError as exc:
-            return await ctx.send(f"Could not read bot.log: {exc}")
+            return await ctx.send(
+                view=red_view(
+                    description=f"{self.bot.no} Could not read bot.log: {exc}"
+                )
+            )
 
         for page in _paginate(contents, 1900):
-            await ctx.send(_code_block(page, language="text"))
+            await ctx.send(
+                view=normal_view(description=_code_block(page, language="text"))
+            )
 
     @commands.command(name="reloadall", hidden=True)
     @commands.is_owner()
@@ -209,7 +240,11 @@ class Dev(Cog, emoji=1268856867585658981):
         # stale copy of the extension list in this cog.
         extensions = tuple(self.bot.extensions)
         if not extensions:
-            return await ctx.send("No extensions are currently loaded.")
+            return await ctx.send(
+                view=orange_view(
+                    description=f"{self.bot.no} No extensions are currently loaded."
+                )
+            )
 
         for extension in extensions:
             try:
@@ -221,13 +256,19 @@ class Dev(Cog, emoji=1268856867585658981):
         if failed or not synced:
             details = "\n".join(failed) if failed else "Command sync failed."
             header = (
-                f"Reloaded {len(extensions) - len(failed)}/{len(extensions)} extensions, "
+                f"{self.bot.no} Reloaded {len(extensions) - len(failed)}/{len(extensions)} extensions, "
                 "with issues:\n"
             )
             for page in _paginate(header + details, 1900):
-                await ctx.send(_code_block(page, language="text"))
+                await ctx.send(
+                    view=red_view(description=_code_block(page, language="text"))
+                )
             return
-        await ctx.send(f"Reloaded {len(extensions)} extensions.")
+        await ctx.send(
+            view=green_view(
+                description=f"{self.bot.yes} Reloaded {len(extensions)} extensions."
+            )
+        )
 
 
 async def setup(bot: Lucent) -> None:

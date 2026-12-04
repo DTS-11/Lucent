@@ -7,19 +7,19 @@ import io
 from types import SimpleNamespace
 from typing import Any
 
+import discord
 from PIL import Image
 
 from cogs.help import (
     _build_modules,
-    _entry_help_embed,
-    _home_help_embed,
+    _entry_help_container,
+    _home_help_container,
     _is_internal,
-    _module_help_embed,
+    _module_help_container,
 )
 from cogs.utility import _PREMIUM_HELP
 from core.bot import INITIAL_EXTENSIONS, Lucent
 from core.cog import Cog
-from utils.embed import ctx_embed
 from utils.emoji_color import _CACHE as _EMOJI_COLOR_CACHE
 
 _PLAN_MARKERS = ("Free", "Plus", "Pro", "$0", "$7/month", "$15/month")
@@ -51,9 +51,12 @@ def _all_entries(bot: Lucent) -> list[Any]:
     ]
 
 
-def _embed_text(embed: Any) -> str:
-    fields = "\n".join(f"{field.name}\n{field.value}" for field in embed.fields)
-    return "\n".join((embed.title or "", embed.description or "", fields))
+def _container_text(container: discord.ui.Container) -> str:
+    return "\n".join(
+        item.content
+        for item in container.walk_children()
+        if isinstance(item, discord.ui.TextDisplay)
+    )
 
 
 def test_jishaku_commands_are_hidden_from_help() -> None:
@@ -96,10 +99,10 @@ def test_help_cog_is_hidden_from_help_menu() -> None:
 
 def test_help_menu_does_not_display_plans() -> None:
     ctx: Any = SimpleNamespace(guild=None, bot=None)
-    embed = asyncio.run(_home_help_embed(ctx, {}))
-    text = _embed_text(embed)
+    container = asyncio.run(_home_help_container(ctx, {}))
+    text = _container_text(container)
 
-    assert "Plans" not in {field.name for field in embed.fields}
+    assert "**Plans**" not in text
     for marker in _PLAN_MARKERS:
         assert marker not in text
         assert marker not in _PREMIUM_HELP
@@ -147,7 +150,7 @@ def test_context_menu_entries_have_descriptions() -> None:
         asyncio.run(bot.close())
 
 
-def test_home_help_embed_displays_each_cog_with_emoji_and_description() -> None:
+def test_home_help_container_displays_each_cog_with_emoji_and_description() -> None:
     bot = _loaded_bot(*INITIAL_EXTENSIONS)
     try:
         modules = _build_modules(bot)
@@ -159,17 +162,18 @@ def test_home_help_embed_displays_each_cog_with_emoji_and_description() -> None:
                 display_avatar=SimpleNamespace(url="https://example.com/a.png")
             ),
         )
-        embed = asyncio.run(_home_help_embed(ctx, modules))
-        fields = {field.name: field.value for field in embed.fields}
+        container = asyncio.run(_home_help_container(ctx, modules))
+        text = _container_text(container)
         for module in modules.values():
             expected_name = f"{module.emoji} {module.name}".strip()
-            assert expected_name in fields
-            assert module.description in (fields[expected_name] or "")
+            assert expected_name in text
+            assert module.description in text
 
         mod_module = modules["Mod"]
-        mod_embed = asyncio.run(_module_help_embed(ctx, mod_module, 0, 1))
-        assert mod_embed.title == f"{mod_module.emoji} {mod_module.name}".strip()
-        assert mod_embed.description == mod_module.description
+        mod_container = asyncio.run(_module_help_container(ctx, mod_module, 0, 1))
+        mod_text = _container_text(mod_container)
+        assert f"{mod_module.emoji} {mod_module.name}".strip() in mod_text
+        assert mod_module.description in mod_text
     finally:
         asyncio.run(bot.close())
 
@@ -195,7 +199,7 @@ def test_help_autocomplete_only_returns_module_names() -> None:
         asyncio.run(bot.close())
 
 
-def test_cog_emoji_color_extracted_with_colorthief_and_used_in_embeds() -> None:
+def test_cog_emoji_color_extracted_with_colorthief_and_used_in_containers() -> None:
     buf = io.BytesIO()
     Image.new("RGB", (32, 32), (220, 40, 40)).save(buf, format="PNG")
     png_bytes = buf.getvalue()
@@ -244,9 +248,6 @@ def test_cog_emoji_color_extracted_with_colorthief_and_used_in_embeds() -> None:
                     display_avatar=SimpleNamespace(url="https://example.com/a.png")
                 ),
             )
-            direct_embed = await ctx_embed(ctx, title="Test")
-            assert direct_embed.color is not None
-            assert direct_embed.color.value == cog.color
 
             await bot.load_extension("cogs.tags")
             tags_cog: Any = bot.get_cog("tags")
@@ -256,9 +257,9 @@ def test_cog_emoji_color_extracted_with_colorthief_and_used_in_embeds() -> None:
             tag_entry = next(
                 e for e in tags_module.entries if e.path.startswith("tag ")
             )
-            entry_embed = await _entry_help_embed(ctx, tags_module, tag_entry)
-            assert entry_embed.color is not None
-            assert entry_embed.color.value == cog.color
+            entry_container = await _entry_help_container(ctx, tags_module, tag_entry)
+            assert entry_container.accent_color is not None
+            assert entry_container.accent_color == cog.color
         finally:
             _EMOJI_COLOR_CACHE.pop("999999999999999991", None)
             await bot.close()

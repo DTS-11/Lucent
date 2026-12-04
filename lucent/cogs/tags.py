@@ -16,7 +16,14 @@ from core.bot import Lucent
 from core.cog import Cog
 from core.entitlements import Limit, Tier, limit_for_tier, quota_message
 from utils.config import UPGRADE_URL
-from utils.embed import ctx_embed, green_embed, orange_embed, red_embed
+from utils.container import (
+    container_view,
+    green_view,
+    make_container,
+    normal_view,
+    orange_view,
+    red_view,
+)
 from utils.ui import Paginator
 
 # Backwards-compatible view of the central quota table; do not hardcode values.
@@ -69,7 +76,9 @@ class Tags(Cog, emoji=1268850578415681546):
 
             if not data:
                 await ctx.send(
-                    embed=red_embed(f"{self.bot.no} Tag `{tag_name}` not found.")
+                    view=red_view(
+                        description=f"{self.bot.no} Tag `{tag_name}` not found."
+                    )
                 )
                 return
 
@@ -83,58 +92,48 @@ class Tags(Cog, emoji=1268850578415681546):
                     except discord.HTTPException:
                         creator = None
 
-                content_chunks = self._chunk_text(content, 4000)
-                embeds = []
+                content_chunks = self._chunk_text(content, 3500)
+                containers = []
 
                 for index, chunk in enumerate(content_chunks):
-                    em = await ctx_embed(
-                        ctx,
-                        title=tag_name if index == 0 else f"{tag_name} (cont.)",
-                        description=chunk,
-                        timestamp=index == 0,
-                    )
-
+                    fields: list[tuple[str, str]] | None = None
+                    header: str | None = None
                     if index == 0:
-                        em.set_author(
-                            name=ctx.author.display_name,
-                            icon_url=ctx.author.display_avatar.url,
-                        )
+                        header = f"-# {ctx.author.display_name}"
                         if data["creator"] is None:
                             owner_value = "Unknown"
                         else:
                             owner_value = f"<@{data['creator']}>"
                             if creator is not None:
                                 owner_value += f" `[{creator}]`"
-                        em.add_field(
-                            name="Owner",
-                            value=owner_value,
-                            inline=False,
-                        )
-                        em.add_field(
-                            name="Uses",
-                            value=str(data["uses"]),
-                            inline=False,
-                        )
+                        fields = [
+                            ("Owner", owner_value),
+                            ("Uses", str(data["uses"])),
+                        ]
 
-                    embeds.append(em)
+                    containers.append(
+                        make_container(
+                            title=tag_name if index == 0 else f"{tag_name} (cont.)",
+                            description=chunk,
+                            fields=fields,
+                            header=header,
+                            timestamp=index == 0,
+                        )
+                    )
 
-                if len(embeds) == 1:
-                    await ctx.send(embed=embeds[0])
+                if len(containers) == 1:
+                    await ctx.send(view=container_view(containers[0]))
                 else:
-                    paginator = Paginator(ctx, embeds)
-                    await ctx.send(embed=embeds[0], view=paginator)
+                    paginator = Paginator(ctx, containers)
+                    await ctx.send(view=paginator)
             else:
                 await self.bot.db.execute(
                     "UPDATE tags SET uses = uses + 1 WHERE guild_id=$1 AND tag_name=$2",
                     ctx.guild.id,
                     tag_name,
                 )
-                if len(content) > 2000:
-                    chunks = self._chunk_text(content, 2000)
-                    for chunk in chunks:
-                        await ctx.send(chunk)
-                else:
-                    await ctx.send(content)
+                for chunk in self._chunk_text(content, 3800):
+                    await ctx.send(view=normal_view(description=chunk))
 
     @commands.hybrid_group(fallback="get", with_app_command=False)
     @commands.guild_only()
@@ -145,8 +144,8 @@ class Tags(Cog, emoji=1268850578415681546):
             return
         if tag_name is None:
             await ctx.send(
-                embed=orange_embed(
-                    description="Provide a tag name, or use `@Lucent help tag` to see all tag commands."
+                view=orange_view(
+                    description=f"{self.bot.no} Provide a tag name, or use `@Lucent help tag` to see all tag commands."
                 )
             )
         else:
@@ -165,8 +164,8 @@ class Tags(Cog, emoji=1268850578415681546):
         if self.bot.db and ctx.guild is not None:
             if len(name) > 50:
                 return await ctx.send(
-                    embed=red_embed(
-                        f"{self.bot.no} Tag name length cannot exceed 50 characters!"
+                    view=red_view(
+                        description=f"{self.bot.no} Tag name length cannot exceed 50 characters!"
                     )
                 )
 
@@ -203,7 +202,7 @@ class Tags(Cog, emoji=1268850578415681546):
                         outcome = "created" if created else "duplicate"
             if outcome == "limit":
                 return await ctx.send(
-                    embed=red_embed(
+                    view=red_view(
                         description=(
                             f"{self.bot.no} {quota_message(Limit.TAGS_MAX, tier, used=current_tags)}\n"
                             f"[Compare plans and upgrade]({UPGRADE_URL})."
@@ -212,11 +211,15 @@ class Tags(Cog, emoji=1268850578415681546):
                 )
             if created:
                 await ctx.send(
-                    embed=green_embed(f"{self.bot.yes} Tag created successfully!")
+                    view=green_view(
+                        description=f"{self.bot.yes} Tag created successfully!"
+                    )
                 )
             else:
                 await ctx.send(
-                    embed=red_embed(f"{self.bot.no} Tag with this name already exists!")
+                    view=red_view(
+                        description=f"{self.bot.no} Tag with this name already exists!"
+                    )
                 )
 
     @tag.command(name="delete")
@@ -235,12 +238,14 @@ class Tags(Cog, emoji=1268850578415681546):
 
             if _rowcount(deleted) == 0:
                 await ctx.send(
-                    embed=red_embed(
-                        f"{self.bot.no} Tag with name `{tag}` does not exist."
+                    view=red_view(
+                        description=f"{self.bot.no} Tag with name `{tag}` does not exist."
                     )
                 )
             else:
-                await ctx.send(embed=green_embed(f"{self.bot.yes} Tag deleted!"))
+                await ctx.send(
+                    view=green_view(description=f"{self.bot.yes} Tag deleted!")
+                )
 
     @tag.command(name="list")
     @commands.guild_only()
@@ -255,33 +260,25 @@ class Tags(Cog, emoji=1268850578415681546):
 
             if data:
                 if len(data) > 10:
-                    embeds = []
+                    containers = []
                     chunks = [data[i : i + 10] for i in range(0, len(data), 10)]
 
                     for chunk in chunks:
-                        em = await ctx_embed(
-                            ctx,
-                            description="",
-                        )
-                        for i in chunk:
-                            em.description += f"➤ {i[0]}\n"  # type: ignore
-                        embeds.append(em)
+                        desc = "\n".join(f"➤ {i[0]}" for i in chunk)
+                        containers.append(make_container(description=desc))
 
-                    paginator = Paginator(ctx, embeds)
-                    await ctx.send(embed=embeds[0], view=paginator)
+                    paginator = Paginator(ctx, containers)
+                    await ctx.send(view=paginator)
 
                 else:
-                    em = await ctx_embed(
-                        ctx,
-                        description="",
-                    )
-                    for i in data:
-                        em.description += f"➤ {i[0]}\n"  # type: ignore
-                    await ctx.send(embed=em)
+                    desc = "\n".join(f"➤ {i[0]}" for i in data)
+                    await ctx.send(view=normal_view(description=desc))
 
             else:
                 await ctx.send(
-                    embed=orange_embed(description="No tags found for this server.")
+                    view=orange_view(
+                        description=f"{self.bot.no} No tags found for this server."
+                    )
                 )
 
     @tag.command(name="info")
@@ -292,8 +289,8 @@ class Tags(Cog, emoji=1268850578415681546):
 
         if tag is None:
             await ctx.send(
-                embed=orange_embed(
-                    description="Provide a tag name, or use `/help tag info` for details."
+                view=orange_view(
+                    description=f"{self.bot.no} Provide a tag name, or use `/help tag info` for details."
                 )
             )
             return
@@ -317,12 +314,14 @@ class Tags(Cog, emoji=1268850578415681546):
 
             if _rowcount(updated) == 0:
                 await ctx.send(
-                    embed=red_embed(
-                        f"{self.bot.no} Tag with name `{tag}` does not exist."
+                    view=red_view(
+                        description=f"{self.bot.no} Tag with name `{tag}` does not exist."
                     )
                 )
             else:
-                await ctx.send(embed=green_embed(f"{self.bot.yes} Tag updated!"))
+                await ctx.send(
+                    view=green_view(description=f"{self.bot.yes} Tag updated!")
+                )
 
 
 async def setup(bot: Lucent) -> None:

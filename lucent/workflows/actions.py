@@ -19,6 +19,13 @@ from typing import Any
 
 import discord
 
+from utils.container import (
+    container_view,
+    green_container,
+    make_container,
+    normal_container,
+    normal_view,
+)
 from workflows.repository import WorkflowRepository
 from workflows.triggers import WorkflowContext
 
@@ -230,7 +237,7 @@ class ActionRegistry:
                 index, "notify_staff", "skipped", "no permitted channel"
             )
         await channel.send(
-            render(action["message"], variables),
+            view=normal_view(description=render(action["message"], variables)),
             allowed_mentions=discord.AllowedMentions(
                 roles=True, users=False, everyone=False
             ),
@@ -285,7 +292,9 @@ class ActionRegistry:
         user = ctx.user
         if not isinstance(user, (discord.Member, discord.User)):
             return ActionResult(index, "send_dm", "skipped", "no user")
-        await user.send(render(action["message"], variables))
+        await user.send(
+            view=normal_view(description=render(action["message"], variables))
+        )
         return ActionResult(index, "send_dm", "success", str(user.id))
 
     async def _action_send_message(
@@ -299,39 +308,36 @@ class ActionRegistry:
         channel = self._channel(ctx, action)
         if channel is None:
             return ActionResult(index, "send_message", "skipped", "no channel")
-        await channel.send(render(action["message"], variables))
+        await channel.send(
+            view=normal_view(description=render(action["message"], variables))
+        )
         return ActionResult(
             index, "send_message", "success", str(getattr(channel, "id", ""))
         )
 
-    def _build_embed(
+    def _build_container(
         self, action: dict[str, Any], ctx: WorkflowContext, variables: dict[str, str]
-    ) -> discord.Embed:
+    ) -> discord.ui.Container:
         if action.get("from_message") and ctx.message is not None:
             source = ctx.message
             title = action.get("title") or f"Message by {source.author}"
             description = action.get("description") or (source.content or "")
-            em = discord.Embed(
+            return make_container(
                 title=render(title, variables)[:256],
-                description=render(description, variables)[:4096],
+                description=render(description, variables)[:3800],
                 color=int(action.get("color", 0x456DD4)),
-                timestamp=source.created_at,
+                header=f"-# {source.author}",
+                fields=[("Source", f"[Jump to message]({source.jump_url})")],
+                image_url=source.attachments[0].url if source.attachments else None,
+                footer=f"ID: {source.id}",
+                timestamp=True,
             )
-            em.set_author(
-                name=str(source.author), icon_url=source.author.display_avatar.url
-            )
-            em.add_field(name="Source", value=f"[Jump to message]({source.jump_url})")
-            if source.attachments:
-                em.set_image(url=source.attachments[0].url)
-            em.set_footer(text=f"ID: {source.id}")
-            return em
-        em = discord.Embed(
+        return make_container(
             title=render(action.get("title", ""), variables)[:256] or None,
-            description=render(action.get("description", ""), variables)[:4096] or None,
+            description=render(action.get("description", ""), variables)[:3800] or None,
             color=int(action.get("color", 0x456DD4)),
-            timestamp=datetime.datetime.now(datetime.timezone.utc),
+            timestamp=True,
         )
-        return em
 
     async def _action_send_embed(
         self,
@@ -344,20 +350,25 @@ class ActionRegistry:
         channel = self._channel(ctx, action, embed_links=True)
         if channel is None:
             return ActionResult(index, "send_embed", "skipped", "no channel")
-        em = self._build_embed(action, ctx, variables)
+        container = self._build_container(action, ctx, variables)
         content = render(action.get("content", ""), variables) or None
+        items: list[discord.ui.Item[Any]] = []
+        if content:
+            items.append(discord.ui.TextDisplay(content))
+        items.append(container)
+        view = container_view(*items)
         if action.get("dedupe") and ctx.message is not None:
             bot_msg_id = await self.repo.get_dedupe(ctx.guild.id, ctx.message.id)
             if bot_msg_id:
                 try:
                     existing = await channel.fetch_message(bot_msg_id)
-                    await existing.edit(content=content, embed=em)
+                    await existing.edit(view=view)
                     return ActionResult(
                         index, "send_embed", "success", f"updated {bot_msg_id}"
                     )
                 except discord.NotFound:
                     pass
-        sent = await channel.send(content=content, embed=em)
+        sent = await channel.send(view=view)
         if action.get("dedupe") and ctx.message is not None:
             await self.repo.set_dedupe(ctx.guild.id, ctx.message.id, sent.id)
         return ActionResult(index, "send_embed", "success", str(sent.id))
@@ -389,18 +400,17 @@ class ActionRegistry:
         permissions = target.permissions_for(me)
         if not permissions.send_messages:
             return ActionResult(index, "log_channel", "skipped", "missing permission")
-        em = discord.Embed(
-            description=render(action["message"], variables)[:4096],
-            color=0x456DD4,
-            timestamp=datetime.datetime.now(datetime.timezone.utc),
+        c = normal_container(
+            description=render(action["message"], variables)[:3800],
+            timestamp=True,
         )
         send_log = getattr(self.bot, "send_log", None)
         if callable(send_log):
-            res = send_log(target, embed=em)
+            res = send_log(target, container=c)
             if inspect.isawaitable(res):
                 await res
         else:
-            await target.send(embed=em)
+            await target.send(view=container_view(c))
         return ActionResult(index, "log_channel", "success", str(target.id))
 
     async def _action_open_ticket(
@@ -459,18 +469,17 @@ class ActionRegistry:
             role = ctx.guild.get_role(int(support_role_id))
             if role is not None:
                 content += f" {role.mention}"
-        em = discord.Embed(
+        c = green_container(
             title=render(action.get("panel_name", "Support"), variables)[:256],
             description=(
                 f"Welcome, {member.mention}! A workflow opened this ticket. "
                 "Please describe your issue."
             ),
-            color=0x57F287,
         )
         from utils.ui import TicketSettings
 
         await thread.send(
-            content=content, embed=em, view=TicketSettings(thread.id, self.bot)
+            view=TicketSettings(thread.id, self.bot, container=c, header=content)
         )
         return ActionResult(index, "open_ticket", "success", str(thread.id))
 

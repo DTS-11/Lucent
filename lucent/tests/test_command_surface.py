@@ -7,7 +7,7 @@ import asyncio
 import discord
 import pytest
 
-from cogs.safety import _build_automod_status_embed
+from cogs.safety import _build_automod_status_container
 from cogs.setup import ACTIONS, CONDITIONS, TRIGGERS, WorkflowBuilder
 from core.bot import INITIAL_EXTENSIONS, Lucent
 from core.entitlements import Tier
@@ -170,8 +170,7 @@ def test_automod_status_marks_content_modules_unavailable() -> None:
         name = "Test"
         icon = None
 
-    em = _build_automod_status_embed(
-        discord.Embed(),
+    c = _build_automod_status_container(
         _Guild(),  # type: ignore[arg-type]
         enabled=True,
         module_config={"thresholds": []},
@@ -180,7 +179,11 @@ def test_automod_status_marks_content_modules_unavailable() -> None:
         bot_no="no",
         can_read_message_content=False,
     )
-    text = "\n".join(field.value or "" for field in em.fields)
+    text = "\n".join(
+        item.content
+        for item in c.walk_children()
+        if isinstance(item, discord.ui.TextDisplay)
+    )
     for module in CONTENT_MODULES:
         label = module.replace("_", " ").title()
         assert f"{label} (unavailable)" in text

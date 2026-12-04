@@ -21,7 +21,12 @@ from core.entitlements import EntitlementService, Tier
 from core.logging import get_logger
 from core.startup import print_startup_summary
 from utils.config import REPO_LINK
-from utils.embed import golden_embed, orange_embed, red_embed
+from utils.container import (
+    container_view,
+    golden_view,
+    orange_view,
+    red_view,
+)
 
 logger = get_logger("bot")
 
@@ -197,12 +202,12 @@ class Lucent(commands.Bot):
         else:
             message = str(error) or "That command could not be completed."
 
-        embed = orange_embed(description=message)
+        view = orange_view(description=f"{self.no} {message}")
         try:
             if interaction.response.is_done():
-                await interaction.followup.send(embed=embed)
+                await interaction.followup.send(view=view)
             else:
-                await interaction.response.send_message(embed=embed)
+                await interaction.response.send_message(view=view)
         except discord.HTTPException:
             pass
 
@@ -291,39 +296,39 @@ class Lucent(commands.Bot):
         self,
         channel: discord.TextChannel,
         *,
-        embed: discord.Embed,
+        view: discord.ui.LayoutView | None = None,
+        container: discord.ui.Container | None = None,
         content: str | None = None,
     ) -> None:
+        if view is None:
+            items: list[discord.ui.Item] = []
+            if content:
+                items.append(discord.ui.TextDisplay(content))
+            if container is not None:
+                items.append(container)
+            view = container_view(*items, timeout=None)
+
         webhook = await self.get_logging_webhook(channel)
         if webhook is None or self.user is None:
-            await channel.send(content=content, embed=embed)
+            await channel.send(view=view)
             return
 
         try:
-            if content is None:
-                await webhook.send(
-                    embed=embed,
-                    username=f"{self.user.name} Logging",
-                    avatar_url=self.user.display_avatar.url,
-                    wait=False,
-                )
-            else:
-                await webhook.send(
-                    content=content,
-                    embed=embed,
-                    username=f"{self.user.name} Logging",
-                    avatar_url=self.user.display_avatar.url,
-                    wait=False,
-                )
+            await webhook.send(
+                view=view,
+                username=f"{self.user.name} Logging",
+                avatar_url=self.user.display_avatar.url,
+                wait=False,
+            )
         except (discord.Forbidden, discord.HTTPException):
             self.logging_webhooks.pop(channel.id, None)
-            await channel.send(content=content, embed=embed)
+            await channel.send(view=view)
 
     async def on_command_error(self, ctx: Context, error: CommandError) -> None:
         if isinstance(error, commands.CommandNotFound):
             invoked = getattr(ctx, "invoked_with", "") or "command"
             await ctx.send(
-                embed=red_embed(
+                view=red_view(
                     description=(
                         f"{self.no} Unknown command `{invoked}`. "
                         "Use `@Lucent help` to see what I can do."
@@ -337,17 +342,15 @@ class Lucent(commands.Bot):
 
         elif isinstance(error, commands.NoPrivateMessage):
             await ctx.author.send(
-                embed=discord.Embed(
-                    description="This command cannot be used in direct messages.",
-                    color=0xED4245,
+                view=red_view(
+                    description=f"{self.no} This command cannot be used in direct messages."
                 )
             )
 
         elif isinstance(error, commands.DisabledCommand):
             await ctx.send(
-                embed=discord.Embed(
-                    description="This command is currently disabled.",
-                    color=0xFAA61A,
+                view=orange_view(
+                    description=f"{self.no} This command is currently disabled."
                 )
             )
 
@@ -360,31 +363,28 @@ class Lucent(commands.Bot):
 
             perm_name = " ".join(error.missing_permissions[0].split("_")).title()
             await ctx.send(
-                embed=discord.Embed(
-                    description=f"I'm missing the **{perm_name}** permission to do that.",
-                    color=0xED4245,
+                view=red_view(
+                    description=f"{self.no} I'm missing the **{perm_name}** permission to do that."
                 )
             )
 
         elif isinstance(error, commands.MissingPermissions):
             perm_name = " ".join(error.missing_permissions[0].split("_")).title()
             await ctx.send(
-                embed=discord.Embed(
-                    description=f"You need the **{perm_name}** permission to use this command.",
-                    color=0xED4245,
+                view=red_view(
+                    description=f"{self.no} You need the **{perm_name}** permission to use this command."
                 )
             )
 
         elif isinstance(error, commands.MaxConcurrencyReached):
             await ctx.send(
-                embed=discord.Embed(
-                    description=f"This command is already running. You can only have `{error.number}` instance(s) active at once.",
-                    color=0xFAA61A,
+                view=orange_view(
+                    description=f"{self.no} This command is already running. You can only have `{error.number}` instance(s) active at once."
                 )
             )
 
         elif isinstance(error, commands.ArgumentParsingError):
-            await ctx.send(embed=discord.Embed(description=str(error), color=0xED4245))
+            await ctx.send(view=red_view(description=f"{self.no} {error}"))
 
         elif isinstance(error, commands.CommandInvokeError):
             original = error.original
@@ -401,24 +401,22 @@ class Lucent(commands.Bot):
 
         elif isinstance(error, commands.MissingRequiredArgument):
             if ctx.command is not None:
-                em = discord.Embed(
-                    title=f"Missing Argument — {ctx.command.name}",
+                view = orange_view(
+                    title=f"{self.no} Missing Argument — {ctx.command.name}",
                     description=(
                         f"```\n{ctx.command.name} {ctx.command.signature}\n```\n"
                         + (ctx.command.help or "No description available.")
                         + "\n\n```\n<> Required  |  [] Optional\n```"
                     ),
-                    color=0xFAA61A,
                 )
 
                 ctx.command.reset_cooldown(ctx)
-                await ctx.send(embed=em)
+                await ctx.send(view=view)
 
         elif isinstance(error, commands.CommandOnCooldown):
             await ctx.send(
-                embed=discord.Embed(
-                    description=f"⏳ This command is on cooldown. Try again in `{error.retry_after:.0f}s`.",
-                    color=0xFAA61A,
+                view=orange_view(
+                    description=f"{self.no} This command is on cooldown. Try again in `{error.retry_after:.0f}s`."
                 ),
                 delete_after=5,
             )
@@ -428,9 +426,10 @@ class Lucent(commands.Bot):
 
             if isinstance(error, PremiumCheck):
                 await ctx.send(
-                    embed=golden_embed(
-                        "Premium Required", str(error), timestamp=True
-                    ).set_thumbnail(
-                        url="https://cdn3.emoji.gg/emojis/321814-cool-diamond.png"
+                    view=golden_view(
+                        "Premium Required",
+                        str(error),
+                        timestamp=True,
+                        thumbnail_url="https://cdn3.emoji.gg/emojis/321814-cool-diamond.png",
                     )
                 )

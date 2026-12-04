@@ -31,7 +31,7 @@ from services.protection import (
     module_defaults,
 )
 from utils.bad_words import BANNED_WORDS
-from utils.embed import green_embed, orange_embed, red_embed
+from utils.container import make_container, orange_container, red_container, red_view
 
 
 def _datetime_to_unix(t: datetime.datetime) -> int:
@@ -160,20 +160,12 @@ class AntiAltsConfig(Cog):
         restricted_role = member.guild.get_role(role_id) if role_id else None
 
         account_created_unix = _datetime_to_unix(member.created_at)
-        em = (
-            orange_embed(
-                title="<:raidreport:1268857575919714376>  Alt Account Detected",
-                description=(
-                    f"{member.mention} — {discord.utils.escape_markdown(str(member))}\n\n"
-                    f"**Account Created:** <t:{account_created_unix}:F> "
-                    f"(<t:{account_created_unix}:R>)\n"
-                    f"**Account Age:** `{age_days:.1f}` days  (minimum: `{min_age}` days)\n"
-                    f"**Protection Level:** `{level}`"
-                ),
-                timestamp=True,
-            )
-            .set_author(name=str(member), icon_url=member.display_avatar.url)
-            .set_footer(text=f"User ID: {member.id}")
+        base_desc = (
+            f"{member.mention} — {discord.utils.escape_markdown(str(member))}\n\n"
+            f"**Account Created:** <t:{account_created_unix}:F> "
+            f"(<t:{account_created_unix}:R>)\n"
+            f"**Account Age:** `{age_days:.1f}` days  (minimum: `{min_age}` days)\n"
+            f"**Protection Level:** `{level}`"
         )
 
         action_label = "Unknown"
@@ -222,7 +214,6 @@ class AntiAltsConfig(Cog):
             },
         )
 
-        em.add_field(name="Action Taken", value=f"`{action_label}`", inline=False)
         await self._alert(
             member.guild,
             {
@@ -235,7 +226,15 @@ class AntiAltsConfig(Cog):
             },
         )
         if logs_channel:
-            await self.bot.send_log(logs_channel, embed=em)
+            c = orange_container(
+                title="<:raidreport:1268857575919714376>  Alt Account Detected",
+                description=base_desc,
+                header=f"-# {member}",
+                fields=[("Action Taken", f"`{action_label}`")],
+                footer=f"User ID: {member.id}",
+                timestamp=True,
+            )
+            await self.bot.send_log(logs_channel, container=c)
 
     @Cog.listener(name="on_member_join")
     async def antialt_ban_on_rejoin(self, member: discord.Member) -> None:
@@ -286,17 +285,17 @@ class AntiAltsConfig(Cog):
 
         logs_channel = await self._get_logs_channel(member.guild.id)
         if logs_channel:
-            em = red_embed(
+            c = red_container(
                 title="<:ban:1268874381648465920>  Rejoin Ban — Anti-Alt",
                 description=(
                     f"{member.mention} was previously **kicked** by Anti-Alt and attempted to rejoin.\n"
                     f"They have been **permanently banned**."
                 ),
+                header=f"-# {member}",
+                footer=f"User ID: {member.id}",
                 timestamp=True,
             )
-            em.set_author(name=str(member), icon_url=member.display_avatar.url)
-            em.set_footer(text=f"User ID: {member.id}")
-            await self.bot.send_log(logs_channel, embed=em)
+            await self.bot.send_log(logs_channel, container=c)
 
 
 class AutoModConfig(Cog):
@@ -376,14 +375,10 @@ class AutoModConfig(Cog):
         if not ch:
             return
 
-        em = discord.Embed(
-            title=f"<:danger:1268855303768903733>  {title}",
-            description=description,
-            color=color,
-            timestamp=datetime.datetime.now(datetime.timezone.utc),
-        )
+        log_fields: list[tuple[str, str]] = []
+        header: str | None = None
         if member:
-            em.set_author(name=str(member), icon_url=member.display_avatar.url)
+            header = f"-# {member}"
             if isinstance(member, discord.Member):
                 age = _account_age_days(member)
                 joined = (
@@ -394,16 +389,26 @@ class AutoModConfig(Cog):
                     if member.joined_at
                     else 0
                 )
-                em.add_field(
-                    name="Account",
-                    value=f"Age: **{age:.0f}d**\nJoined: **{joined:.0f}d** ago\nID: `{member.id}`",
-                    inline=True,
+                log_fields.append(
+                    (
+                        "Account",
+                        f"Age: **{age:.0f}d**\nJoined: **{joined:.0f}d** ago\nID: `{member.id}`",
+                    )
                 )
         if warn_count is not None:
-            em.add_field(name="Total Warns", value=f"`{warn_count}`", inline=True)
-        for name, value, inline in fields or []:
-            em.add_field(name=name, value=value, inline=inline)
-        await self.bot.send_log(ch, embed=em)
+            log_fields.append(("Total Warns", f"`{warn_count}`"))
+        for name, value, _inline in fields or []:
+            log_fields.append((name, value))
+
+        c = make_container(
+            title=f"<:danger:1268855303768903733>  {title}",
+            description=description,
+            color=color,
+            header=header,
+            fields=log_fields or None,
+            timestamp=True,
+        )
+        await self.bot.send_log(ch, container=c)
 
     async def check_warn_threshold(
         self, user_id: int, guild_id: int, *, warn_count: int | None = None
@@ -522,16 +527,17 @@ class AutoModConfig(Cog):
         )
 
         try:
-            dm_em = red_embed(
-                title=f"Action taken in {guild.name}",
-                description=(
-                    f"You have reached **{warns_needed} warn(s)** and received an automatic "
-                    f"**{action.replace('_', ' ').title()}**.\n\n"
-                    f"**Reason:** {reason}"
-                ),
-                timestamp=True,
+            await member.send(
+                view=red_view(
+                    title=f"Action taken in {guild.name}",
+                    description=(
+                        f"You have reached **{warns_needed} warn(s)** and received an automatic "
+                        f"**{action.replace('_', ' ').title()}**.\n\n"
+                        f"**Reason:** {reason}"
+                    ),
+                    timestamp=True,
+                )
             )
-            await member.send(embed=dm_em)
         except discord.HTTPException:
             pass
 
@@ -639,7 +645,11 @@ class AutoModConfig(Cog):
 
     async def _send(self, ch: Any, text: str) -> None:
         try:
-            await ch.send(text, delete_after=5, allowed_mentions=self._mentions)
+            await ch.send(
+                view=red_view(description=text),
+                delete_after=5,
+                allowed_mentions=self._mentions,
+            )
         except discord.HTTPException:
             pass
 
@@ -1011,18 +1021,17 @@ class AutoModConfig(Cog):
 
         ch = await self._get_logs_channel(guild_id)
         if ch:
-            em = discord.Embed(
+            c = red_container(
                 title="🚨  Raid Detected — Lockdown Active",
                 description=(
                     f"**{threshold}+ members** joined within `{window}s`.\n\n"
                     f"Verification level raised to **Highest**.\n"
                     f"Lockdown lifts in `{lockdown_minutes}` minute(s)."
                 ),
-                color=0xED4245,
-                timestamp=datetime.datetime.now(datetime.timezone.utc),
+                footer=guild.name,
+                timestamp=True,
             )
-            em.set_footer(text=guild.name)
-            await self.bot.send_log(ch, embed=em)
+            await self.bot.send_log(ch, container=c)
 
         await self._alert(
             guild,

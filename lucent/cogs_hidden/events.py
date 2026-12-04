@@ -14,7 +14,7 @@ from core.bot import Lucent
 from core.cog import Cog
 from services import get_logs, get_protection
 from utils.config import LOGS_CHANNEL
-from utils.embed import green_embed, guild_embed, red_embed
+from utils.container import green_container, normal_view, red_container
 
 
 class Events(Cog):
@@ -36,10 +36,10 @@ class Events(Cog):
                 return None
         return channel if isinstance(channel, discord.TextChannel) else None
 
-    async def _send_bot_logs_embed(self, embed: discord.Embed) -> None:
+    async def _send_bot_logs_container(self, container: discord.ui.Container) -> None:
         channel = await self._get_bot_logs_channel()
         if channel is not None:
-            await self.bot.send_log(channel, embed=embed)
+            await self.bot.send_log(channel, container=container)
 
     @Cog.listener()
     async def on_message(self, msg: discord.Message) -> None:
@@ -50,32 +50,34 @@ class Events(Cog):
         if msg.content not in {f"<@{bot_id}>", f"<@!{bot_id}>"}:
             return
 
-        em = await guild_embed(
-            self.bot.db,
-            msg.guild.id if msg.guild else 0,
-            "Hello! <a:wave_animated:783393435242463324>",
-            (
-                f"I'm {self.bot.user.name} — your server, on autopilot. "
-                "Automate the boring parts of Discord with custom rules, welcome "
-                "flows, and built-in anti-alt & automod protection. Fast, reliable, "
-                "and zero bloat. Use `/help` to get started, or mention me for text commands."
-            ),
+        await msg.channel.send(
+            view=normal_view(
+                title="Hello! <a:wave_animated:783393435242463324>",
+                description=(
+                    f"I'm {self.bot.user.name} — your server, on autopilot. "
+                    "Automate the boring parts of Discord with custom rules, welcome "
+                    "flows, and built-in anti-alt & automod protection. Fast, reliable, "
+                    "and zero bloat. Use `/help` to get started, or mention me for text commands."
+                ),
+            )
         )
-        await msg.channel.send(embed=em)
 
     @Cog.listener()
     async def on_guild_join(self, guild: discord.Guild) -> None:
-        em = green_embed(title="Guild Joined", timestamp=True)
-        em.set_author(name=guild.name, icon_url=guild.icon.url if guild.icon else None)
-        em.add_field(name="Guild Name", value=guild.name, inline=False)
-        em.add_field(
-            name="Members", value=guild.member_count or len(guild.members), inline=False
-        )
+        fields: list[tuple[str, str]] = [
+            ("Guild Name", guild.name),
+            ("Members", str(guild.member_count or len(guild.members))),
+        ]
         if guild.owner:
-            em.add_field(
-                name="Owner", value=f"{guild.owner} ({guild.owner.id})", inline=False
-            )
-        await self._send_bot_logs_embed(em)
+            fields.append(("Owner", f"{guild.owner} ({guild.owner.id})"))
+        c = green_container(
+            title="Guild Joined",
+            header=f"-# {guild.name}",
+            fields=fields,
+            thumbnail_url=guild.icon.url if guild.icon else None,
+            timestamp=True,
+        )
+        await self._send_bot_logs_container(c)
 
     @Cog.listener()
     async def on_guild_remove(self, guild: discord.Guild) -> None:
@@ -113,18 +115,21 @@ class Events(Cog):
                     except TypeError:
                         clear_cache()
 
-        em = red_embed(title="Guild Left", timestamp=True)
-        em.set_author(name=guild.name, icon_url=guild.icon.url if guild.icon else None)
-        em.add_field(name="Guild Name", value=guild.name, inline=False)
-        em.add_field(
-            name="Members", value=guild.member_count or len(guild.members), inline=False
-        )
+        fields: list[tuple[str, str]] = [
+            ("Guild Name", guild.name),
+            ("Members", str(guild.member_count or len(guild.members))),
+        ]
         if guild.owner:
-            em.add_field(
-                name="Owner", value=f"{guild.owner} ({guild.owner.id})", inline=False
-            )
-        em.add_field(name="Leave Type", value="Removed / left", inline=False)
-        await self._send_bot_logs_embed(em)
+            fields.append(("Owner", f"{guild.owner} ({guild.owner.id})"))
+        fields.append(("Leave Type", "Removed / left"))
+        c = red_container(
+            title="Guild Left",
+            header=f"-# {guild.name}",
+            fields=fields,
+            thumbnail_url=guild.icon.url if guild.icon else None,
+            timestamp=True,
+        )
+        await self._send_bot_logs_container(c)
 
 
 async def setup(bot: Lucent) -> None:

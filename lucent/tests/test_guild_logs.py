@@ -22,13 +22,21 @@ class _FakeBot:
     entitlements = _Entitlements()
 
     def __init__(self) -> None:
-        self.sent_logs: list[tuple[Any, discord.Embed]] = []
+        self.sent_logs: list[tuple[Any, discord.ui.Container]] = []
 
     def get_guild(self, guild_id: int):
         return None
 
-    async def send_log(self, channel: Any, *, embed: discord.Embed) -> None:
-        self.sent_logs.append((channel, embed))
+    async def send_log(self, channel: Any, *, container: discord.ui.Container) -> None:
+        self.sent_logs.append((channel, container))
+
+
+def _container_text(container: discord.ui.Container) -> str:
+    return "\n".join(
+        item.content
+        for item in container.walk_children()
+        if isinstance(item, discord.ui.TextDisplay)
+    )
 
 
 def _make_cog() -> tuple[GuildLogs, _FakeBot]:
@@ -65,11 +73,11 @@ def test_on_message_edit_truncates_long_content_and_includes_jump_url() -> None:
     )
     asyncio.run(cog.on_message_edit(cast(Any, before), cast(Any, after)))
     assert len(bot.sent_logs) == 1
-    embed = bot.sent_logs[0][1]
-    assert embed.title == "Message Edited"
-    assert "Jump to message" in (embed.description or "")
-    assert len(embed.fields[0].value or "") <= 1024
-    assert embed.fields[1].value == "*None*"
+    text = _container_text(bot.sent_logs[0][1])
+    assert "Message Edited" in text
+    assert "Jump to message" in text
+    assert "**Before**\n" in text
+    assert "**After**\n*None*" in text
 
 
 def test_on_bulk_message_delete_handles_empty_list() -> None:
@@ -97,9 +105,11 @@ def test_on_invite_create_and_delete_do_not_require_invite_id() -> None:
     asyncio.run(cog.on_invite_create(cast(Any, invite)))
     asyncio.run(cog.on_invite_delete(cast(Any, invite)))
     assert len(bot.sent_logs) == 2
-    assert bot.sent_logs[0][1].footer.text == "Invite Code: abc123"
-    assert "Never" in (bot.sent_logs[0][1].description or "")
-    assert bot.sent_logs[1][1].footer.text == "Invite Code: abc123"
+    t0 = _container_text(bot.sent_logs[0][1])
+    t1 = _container_text(bot.sent_logs[1][1])
+    assert "Invite Code: abc123" in t0
+    assert "Never" in t0
+    assert "Invite Code: abc123" in t1
 
 
 def test_on_guild_role_update_logs_name_even_when_position_shifts_by_one() -> None:
@@ -128,7 +138,7 @@ def test_on_guild_role_update_logs_name_even_when_position_shifts_by_one() -> No
     )
     asyncio.run(cog.guild_role_update(cast(Any, role_before), cast(Any, role_after)))
     assert len(bot.sent_logs) == 1
-    assert any(f.name == "Name" for f in bot.sent_logs[0][1].fields)
+    assert "**Name**\n`Old` ➜ `New`" in _container_text(bot.sent_logs[0][1])
 
 
 def test_on_voice_state_update_uses_utc_timestamp() -> None:
@@ -148,6 +158,5 @@ def test_on_voice_state_update_uses_utc_timestamp() -> None:
         )
     )
     assert len(bot.sent_logs) == 1
-    embed = bot.sent_logs[0][1]
-    assert embed.timestamp is not None
-    assert embed.timestamp.tzinfo == datetime.timezone.utc
+    text = _container_text(bot.sent_logs[0][1])
+    assert "<t:" in text

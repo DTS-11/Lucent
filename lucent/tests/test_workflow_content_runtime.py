@@ -119,8 +119,16 @@ def test_message_content_workflow_reaches_action_runtime(monkeypatch) -> None:
         def permissions_for(self, _member):
             return SimpleNamespace(send_messages=True, embed_links=True)
 
-        async def send(self, content):
-            sent.append(content)
+        async def send(self, content=None, *, view=None, **_kwargs):
+            if view is not None:
+                parts = [
+                    item.content
+                    for item in view.walk_children()
+                    if isinstance(item, discord.ui.TextDisplay)
+                ]
+                sent.append("\n".join(parts))
+            else:
+                sent.append(content)
             return SimpleNamespace(id=99)
 
     channel = FakeChannel()
