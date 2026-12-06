@@ -84,7 +84,7 @@ def build_startup_summary(
     lines = [
         "",
         separator,
-        f"  {_paint('LUCENT', _BOLD + _ACCENT, color)}  {_paint('online', _OK, color)}",
+        f"  {_paint(identity.capitalize(), _BOLD + _ACCENT, color)}  {_paint('online', _OK, color)}",
         row("Logged in as", identity),
         row("Modules", _paint(modules, modules_style, color)),
         row("Servers", f"{guild_count:,}"),
