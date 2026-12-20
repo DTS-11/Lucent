@@ -27,15 +27,16 @@ logger = logging.getLogger("bot.database")
 async def create_db_pool() -> asyncpg.Pool:
     """Create the application connection pool with TLS verification enabled."""
 
+    if not PG_URL:
+        raise RuntimeError("PG_URL is not configured.")
+
     return await asyncpg.create_pool(
         PG_URL,
         ssl=ssl.create_default_context(),
-        # Allow idle connections to drain (min_size=0) so stale sockets aren't
-        # kept past max_inactive_connection_lifetime and trigger ConnectionDoesNotExistError.
         init_size=1,
-        min_size=0,
+        min_size=1,
         max_size=10,
-        max_inactive_connection_lifetime=60,
+        max_inactive_connection_lifetime=300,
         command_timeout=30,
         server_settings={"application_name": "lucent"},
     )

@@ -249,14 +249,14 @@ class Lucent(commands.Bot):
             logger.warning("Startup completed with %s failed extension(s)", fail)
 
     async def close(self) -> None:
-        """Close all owned resources in reverse creation order."""
+        """Unload cogs/loops first, then close HTTP and database pools."""
 
         self.logging_webhooks.clear()
+        await super().close()
         if getattr(self, "session", None) is not None and not self.session.closed:
             await self.session.close()
         if getattr(self, "db", None) is not None:
             await self.db.close()
-        await super().close()
 
     async def get_logging_webhook(
         self, channel: discord.TextChannel
