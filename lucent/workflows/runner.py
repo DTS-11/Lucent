@@ -11,12 +11,12 @@ import asyncio
 import logging
 from typing import Any
 
-import asyncpg
 import discord
 from discord.ext import tasks
 
 from core.bot import Lucent
 from core.cog import Cog
+from core.database import run_with_db_retry
 from utils.config import WORKFLOW_HISTORY_RETENTION_DAYS
 from workflows.engine import WorkflowEngine, active_context
 from workflows.repository import WorkflowRepository
@@ -246,26 +246,12 @@ class WorkflowRunner(Cog):
 
     @tasks.loop(minutes=1)
     async def _scheduled_workflows(self) -> None:
-        transient = (
-            asyncpg.ConnectionDoesNotExistError,
-            asyncpg.InterfaceError,
-            OSError,
+        await run_with_db_retry(
+            self._run_scheduled_tick,
+            pool=getattr(self.bot, "db", None),
+            log=logger,
+            label="Scheduled workflow tick",
         )
-        for attempt in range(2):
-            try:
-                await self._run_scheduled_tick()
-                return
-            except transient as exc:
-                if attempt == 0:
-                    logger.warning(
-                        "Transient DB error in _scheduled_workflows; retrying: %s",
-                        exc,
-                    )
-                    continue
-                logger.exception("Scheduled workflow tick failed after retry")
-            except Exception:
-                logger.exception("Scheduled workflow tick failed")
-                return
 
     @_scheduled_workflows.before_loop
     async def _before_scheduled(self) -> None:

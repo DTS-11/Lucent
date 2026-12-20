@@ -63,3 +63,56 @@ def test_scheduler_keeps_running_until_every_user_unloads() -> None:
 def test_scheduler_is_noop_without_a_database() -> None:
     service = SchedulerService(SimpleNamespace(db=None))  # type: ignore[arg-type]
     assert asyncio.run(service.process_due()) == 0
+
+
+def test_scheduler_tick_expires_pool_and_retries_with_backoff(
+    monkeypatch,
+) -> None:
+    import asyncpg
+
+    calls = 0
+    expired = 0
+    delays: list[float] = []
+
+    class FakePool:
+        async def expire_connections(self) -> None:
+            nonlocal expired
+            expired += 1
+
+    async def fake_sleep(delay: float) -> None:
+        delays.append(delay)
+
+    monkeypatch.setattr("core.database.asyncio.sleep", fake_sleep)
+
+    service = SchedulerService(SimpleNamespace(db=FakePool(), user=None))  # type: ignore[arg-type]
+
+    async def fake_process_due() -> int:
+        nonlocal calls
+        calls += 1
+        if calls < 3:
+            raise asyncpg.ConnectionDoesNotExistError(
+                "connection was closed in the middle of operation"
+            )
+        return 1
+
+    service.process_due = fake_process_due  # type: ignore[method-assign]
+
+    asyncio.run(SchedulerService._due_loop.coro(service))
+    assert calls == 3
+    assert expired == 2
+    assert delays == [0.5, 1.0]
+
+
+def test_scheduler_tick_does_not_retry_non_transient_error() -> None:
+    calls = 0
+    service = SchedulerService(SimpleNamespace(db=None, user=None))  # type: ignore[arg-type]
+
+    async def fake_process_due() -> int:
+        nonlocal calls
+        calls += 1
+        raise ValueError("bad payload")
+
+    service.process_due = fake_process_due  # type: ignore[method-assign]
+
+    asyncio.run(SchedulerService._due_loop.coro(service))
+    assert calls == 1

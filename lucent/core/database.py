@@ -7,10 +7,12 @@ silently create or alter tables outside that ledger.
 
 from __future__ import annotations
 
+import asyncio
 import json
 import logging
 import re
 import uuid
+from collections.abc import Awaitable, Callable
 from pathlib import Path
 from typing import Any
 
@@ -22,6 +24,53 @@ _MIGRATION_FILE = re.compile(r"^(\d{4})_([a-z0-9_]+)\.sql$")
 _MIGRATIONS_DIR = Path(__file__).resolve().parent.parent / "migrations"
 logger = logging.getLogger("bot.database")
 
+TRANSIENT_DB_ERRORS: tuple[type[BaseException], ...] = (
+    asyncpg.PostgresConnectionError,
+    asyncpg.InterfaceError,
+    asyncpg.CannotConnectNowError,
+    OSError,
+    TimeoutError,
+)
+
+
+async def run_with_db_retry(
+    operation: Callable[[], Awaitable[Any]],
+    *,
+    pool: Any = None,
+    log: logging.Logger = logger,
+    label: str,
+    attempts: int = 3,
+    base_delay: float = 0.5,
+) -> Any:
+    """Run an async DB operation, expiring stale pool connections and retrying transient errors."""
+
+    for attempt in range(attempts):
+        try:
+            return await operation()
+        except TRANSIENT_DB_ERRORS as exc:
+            if attempt + 1 < attempts:
+                log.warning(
+                    "Transient DB error in %s (attempt %s/%s); retrying: %s",
+                    label,
+                    attempt + 1,
+                    attempts,
+                    exc,
+                )
+                # Force the pool to drop any other half-open idle sockets before retrying.
+                expire = getattr(pool, "expire_connections", None)
+                if callable(expire):
+                    try:
+                        await expire()
+                    except Exception:
+                        pass
+                await asyncio.sleep(base_delay * (2**attempt))
+                continue
+            log.exception("%s failed after retry", label)
+            return None
+        except Exception:
+            log.exception("%s failed", label)
+            return None
+
 
 async def create_db_pool() -> asyncpg.Pool:
     """Create the application connection pool."""
@@ -32,9 +81,9 @@ async def create_db_pool() -> asyncpg.Pool:
     return await asyncpg.create_pool(
         PG_URL,
         init_size=1,
-        min_size=1,
+        min_size=0,
         max_size=10,
-        max_inactive_connection_lifetime=300,
+        max_inactive_connection_lifetime=60,
         command_timeout=30,
         server_settings={"application_name": "lucent"},
     )
