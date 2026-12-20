@@ -10,7 +10,6 @@ from __future__ import annotations
 import json
 import logging
 import re
-import ssl
 import uuid
 from pathlib import Path
 from typing import Any
@@ -25,14 +24,13 @@ logger = logging.getLogger("bot.database")
 
 
 async def create_db_pool() -> asyncpg.Pool:
-    """Create the application connection pool with TLS verification enabled."""
+    """Create the application connection pool."""
 
     if not PG_URL:
         raise RuntimeError("PG_URL is not configured.")
 
     return await asyncpg.create_pool(
         PG_URL,
-        ssl=ssl.create_default_context(),
         init_size=1,
         min_size=1,
         max_size=10,
