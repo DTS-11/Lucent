@@ -143,7 +143,7 @@ class GuildLogs(Cog):
                 if not isinstance(channel, discord.TextChannel):
                     channel = None
                 modules = frozenset(
-                    str(name).lower() for name in (row["log_modules"] or ())
+                    str(name).lower() for name in (row["log_modules"] or ("all",))
                 )
                 result = (channel, modules)
 
@@ -175,9 +175,7 @@ class GuildLogs(Cog):
         channel = await self.get_logs_channel(guild_id)
         if not channel:
             return None
-        if await self.check_log_enabled(
-            guild_id, "all"
-        ) or await self.check_log_enabled(guild_id, module_type):
+        if await self.check_log_enabled(guild_id, module_type):
             return channel
         return None
 
@@ -401,11 +399,11 @@ class GuildLogs(Cog):
                 self.recent_kicks[member.guild.id].remove(member.id)
                 return
 
-            is_kick = await self.check_if_kick(member)
-            if is_kick:
-                await self.handle_kick(member, is_kick)
-            else:
-                await self.handle_leave(member)
+        is_kick = await self.check_if_kick(member)
+        if is_kick:
+            await self.handle_kick(member, is_kick)
+        else:
+            await self.handle_leave(member)
 
     async def check_if_kick(self, member: discord.Member):
         try:

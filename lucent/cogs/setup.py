@@ -556,17 +556,28 @@ class SetupView(discord.ui.LayoutView):
             self.add_item(row)
 
     async def interaction_check(self, interaction: Interaction) -> bool:
-        if interaction.user.id == self.user_id:
-            return True
         bot = getattr(interaction, "client", None)
         no = getattr(bot, "no", "❌")
-        await interaction.response.send_message(
-            view=red_view(
-                description=f"{no} This setup menu belongs to the person who opened it."
-            ),
-            ephemeral=True,
-        )
-        return False
+        if interaction.user.id != self.user_id:
+            await interaction.response.send_message(
+                view=red_view(
+                    description=f"{no} This setup menu belongs to the person who opened it."
+                ),
+                ephemeral=True,
+            )
+            return False
+        if interaction.guild is not None and (
+            not isinstance(interaction.user, discord.Member)
+            or not interaction.user.guild_permissions.manage_guild
+        ):
+            await interaction.response.send_message(
+                view=red_view(
+                    description=f"{no} You need the **Manage Server** permission to use this setup menu."
+                ),
+                ephemeral=True,
+            )
+            return False
+        return True
 
     async def on_error(
         self, interaction: Interaction, error: Exception, item: ui.Item[Any]

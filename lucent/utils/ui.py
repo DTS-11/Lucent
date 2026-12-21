@@ -438,7 +438,19 @@ class TicketSettings(ui.LayoutView):
 
         if thread:
             await interaction.response.defer(ephemeral=True)
-            await chat_exporter.quick_export(thread)
+            try:
+                await chat_exporter.quick_export(thread)
+                await interaction.followup.send(
+                    view=green_view(description=f"{self.bot.yes} Transcript exported."),
+                    ephemeral=True,
+                )
+            except discord.HTTPException:
+                await interaction.followup.send(
+                    view=red_view(
+                        description=f"{self.bot.no} Could not export the transcript. Check my channel permissions."
+                    ),
+                    ephemeral=True,
+                )
         else:
             await interaction.response.send_message(
                 view=red_view(

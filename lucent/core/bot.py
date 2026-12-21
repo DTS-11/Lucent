@@ -113,6 +113,7 @@ class Lucent(commands.Bot):
         self._extensions_total = 0
         self._extensions_failed = 0
         self._startup_summary_shown = False
+        self.tree.on_error = self.on_app_command_error
 
     async def sync_commands(self) -> bool:
         """Sync the tree, scoped to DEV_GUILD_ID when set to avoid dev global syncs."""
@@ -341,11 +342,14 @@ class Lucent(commands.Bot):
             pass
 
         elif isinstance(error, commands.NoPrivateMessage):
-            await ctx.author.send(
-                view=red_view(
-                    description=f"{self.no} This command cannot be used in direct messages."
+            try:
+                await ctx.author.send(
+                    view=red_view(
+                        description=f"{self.no} This command cannot be used in direct messages."
+                    )
                 )
-            )
+            except discord.HTTPException:
+                pass
 
         elif isinstance(error, commands.DisabledCommand):
             await ctx.send(
@@ -359,7 +363,10 @@ class Lucent(commands.Bot):
                 error.missing_permissions[0] == "send_messages"
                 and ctx.interaction is None
             ):
-                return await ctx.message.add_reaction(self.no)
+                try:
+                    return await ctx.message.add_reaction(self.no)
+                except discord.HTTPException:
+                    return None
 
             perm_name = " ".join(error.missing_permissions[0].split("_")).title()
             await ctx.send(
@@ -383,11 +390,20 @@ class Lucent(commands.Bot):
                 )
             )
 
-        elif isinstance(error, commands.ArgumentParsingError):
+        elif isinstance(
+            error, (commands.ArgumentParsingError, commands.UserInputError)
+        ):
             await ctx.send(view=red_view(description=f"{self.no} {error}"))
 
         elif isinstance(error, commands.CommandInvokeError):
             original = error.original
+            if isinstance(original, discord.Forbidden):
+                await ctx.send(
+                    view=red_view(
+                        description=f"{self.no} I don't have permission to complete that action."
+                    )
+                )
+                return
             if not isinstance(original, discord.HTTPException):
                 logger.error(
                     "Prefix command %s failed",
@@ -398,6 +414,11 @@ class Lucent(commands.Bot):
                         original.__traceback__,
                     ),
                 )
+            await ctx.send(
+                view=red_view(
+                    description=f"{self.no} Something went wrong running that command. Please try again."
+                )
+            )
 
         elif isinstance(error, commands.MissingRequiredArgument):
             if ctx.command is not None:
@@ -433,3 +454,60 @@ class Lucent(commands.Bot):
                         thumbnail_url="https://cdn3.emoji.gg/emojis/321814-cool-diamond.png",
                     )
                 )
+
+    async def on_app_command_error(
+        self,
+        interaction: discord.Interaction,
+        error: discord.app_commands.AppCommandError,
+    ) -> None:
+        from utils.custom_checks import PremiumCheck
+
+        view: discord.ui.LayoutView
+        if isinstance(error, discord.app_commands.MissingPermissions):
+            perm_name = " ".join(error.missing_permissions[0].split("_")).title()
+            view = red_view(
+                description=f"{self.no} You need the **{perm_name}** permission to use this command."
+            )
+        elif isinstance(error, discord.app_commands.BotMissingPermissions):
+            perm_name = " ".join(error.missing_permissions[0].split("_")).title()
+            view = red_view(
+                description=f"{self.no} I'm missing the **{perm_name}** permission to do that."
+            )
+        elif isinstance(error, discord.app_commands.CommandOnCooldown):
+            view = orange_view(
+                description=f"{self.no} This command is on cooldown. Try again in `{error.retry_after:.0f}s`."
+            )
+        elif isinstance(error, PremiumCheck):
+            view = golden_view(
+                "Premium Required",
+                str(error),
+                timestamp=True,
+                thumbnail_url="https://cdn3.emoji.gg/emojis/321814-cool-diamond.png",
+            )
+        elif isinstance(error, discord.app_commands.CheckFailure):
+            view = red_view(description=f"{self.no} {error}")
+        else:
+            original = getattr(error, "original", error)
+            if isinstance(original, discord.Forbidden):
+                view = red_view(
+                    description=f"{self.no} I don't have permission to complete that action."
+                )
+            else:
+                logger.error(
+                    "Slash command %s failed",
+                    interaction.command.qualified_name
+                    if interaction.command
+                    else "unknown",
+                    exc_info=(type(original), original, original.__traceback__),
+                )
+                view = red_view(
+                    description=f"{self.no} Something went wrong running that command. Please try again."
+                )
+
+        try:
+            if interaction.response.is_done():
+                await interaction.followup.send(view=view, ephemeral=True)
+            else:
+                await interaction.response.send_message(view=view, ephemeral=True)
+        except discord.HTTPException:
+            pass

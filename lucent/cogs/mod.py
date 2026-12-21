@@ -141,7 +141,8 @@ class _TimeoutModal(discord.ui.Modal, title="Timeout member"):
         if error is not None:
             bot = cast(Lucent, interaction.client)
             await interaction.response.send_message(
-                view=red_view(description=f"{bot.no} {error}")
+                view=red_view(description=f"{bot.no} {error}"),
+                ephemeral=True,
             )
             return
         await interaction.response.defer(thinking=True)
@@ -203,6 +204,25 @@ class Mod(Cog, emoji=1268851270136107048):
         return None
 
     @staticmethod
+    def _role_hierarchy_error(ctx: Context, role: discord.Role) -> str | None:
+        """Return a reason why a role cannot be managed by the caller or bot, if any."""
+        if not ctx.guild:
+            return "This action can only be used in a server."
+        if role.is_default() or role.managed:
+            return "That role cannot be managed manually."
+        author = ctx.author if isinstance(ctx.author, discord.Member) else None
+        if (
+            author is not None
+            and author.top_role <= role
+            and ctx.guild.owner_id != author.id
+        ):
+            return "You can't manage a role equal to or higher than your top role."
+        me = ctx.guild.me
+        if me is not None and me.top_role <= role:
+            return "I can't manage a role equal to or higher than my top role."
+        return None
+
+    @staticmethod
     def _extract_ids(value: str) -> list[int]:
         """Extract Discord snowflakes from mentions, raw IDs, or a mixed string."""
         return [int(match) for match in re.findall(r"\d{17,20}", value)]
@@ -254,6 +274,13 @@ class Mod(Cog, emoji=1268851270136107048):
 
         if not ctx.guild or self.bot.db is None:
             return
+
+        if channel.guild.id != ctx.guild.id:
+            return await ctx.send(
+                view=red_view(
+                    description=f"{self.bot.no} Channel must be in this server."
+                )
+            )
 
         await self.log_service.set_channel(ctx.guild.id, channel.id, modules=["all"])
         self.clear_log_config_cache(ctx.guild.id)
@@ -327,22 +354,23 @@ class Mod(Cog, emoji=1268851270136107048):
             await ctx.defer()
 
         async with ctx.typing():
-            today = datetime.datetime.utcnow().date()
-            today_start = datetime.datetime.combine(today, datetime.time.min)
+            today_start = discord.utils.utcnow().replace(
+                hour=0, minute=0, second=0, microsecond=0
+            )
 
-            total_members = guild.member_count
+            total_members = guild.member_count or len(guild.members)
             online_members = sum(
                 1 for m in guild.members if m.status != discord.Status.offline
             )
             leaves_today = 0
 
             try:
-                async for _ in guild.audit_logs(
+                async for entry in guild.audit_logs(
                     limit=50, action=discord.AuditLogAction.member_prune
                 ):
-                    if _.created_at.replace(tzinfo=None) >= today_start:
-                        leaves_today += _.target.value  # type: ignore
-            except (discord.HTTPException, AttributeError):
+                    if entry.created_at >= today_start and entry.target is not None:
+                        leaves_today += int(getattr(entry.target, "value", 0) or 0)
+            except (discord.HTTPException, AttributeError, TypeError, ValueError):
                 pass
 
             mod_stats = await self.moderation.insights(guild.id)
@@ -358,28 +386,28 @@ class Mod(Cog, emoji=1268851270136107048):
             ticket_stats = await self.tickets.insights(guild.id)
             active_tickets = ticket_stats["open"]
 
-            warned_lines = []
-            for w in mod_stats["top_warned"]:
-                user = guild.get_member(w["user_id"])
-                name = user.name if user else f"<@{w['user_id']}>"
-                warned_lines.append(f"`{w['count']}` • {name}")
+            def _leaderboard(rows: list[dict], id_key: str) -> str:
+                if not rows:
+                    return "*None recorded yet.*"
+                lines = []
+                for idx, row in enumerate(rows, start=1):
+                    user = guild.get_member(row[id_key])
+                    name = (
+                        discord.utils.escape_markdown(user.display_name)
+                        if user
+                        else f"<@{row[id_key]}>"
+                    )
+                    lines.append(f"`{idx}.` {name} — **{row['count']}**")
+                return "\n".join(lines)
 
-            mods_lines = []
-            for m in mod_stats["top_moderators"]:
-                user = guild.get_member(m["mod_id"])
-                name = user.name if user else f"<@{m['mod_id']}>"
-                mods_lines.append(f"`{m['count']}` • {name}")
+            warned_text = _leaderboard(mod_stats["top_warned"], "user_id")
+            mods_text = _leaderboard(mod_stats["top_moderators"], "mod_id")
 
             total_tickets = ticket_stats["total"]
             closed_tickets = ticket_stats["closed"]
             open_tickets = ticket_stats["open"]
             avg_res = ticket_stats["avg_resolution"]
-
-            staff_lines = []
-            for s in ticket_stats["top_staff"]:
-                user = guild.get_member(s["user_id"])
-                name = user.name if user else f"<@{s['user_id']}>"
-                staff_lines.append(f"`{s['count']}` • {name}")
+            staff_text = _leaderboard(ticket_stats["top_staff"], "user_id")
 
             automod_config = await self.protection.automod_enabled(guild.id)
             antialt_config = await self.protection.antialt_enabled(guild.id)
@@ -389,57 +417,77 @@ class Mod(Cog, emoji=1268851270136107048):
                 return f"{self.bot.yes} Enabled" if val else f"{self.bot.no} Disabled"
 
             thumb = guild.icon.url if guild.icon else None
+            header = f"-# {guild.name}"
+
             stats_c = make_container(
-                title="📊 Server Insights",
-                description=(
-                    f"**{guild.name}**\n\n"
-                    f"<:members:1268853443968106547> **Members:** `{total_members:,}`\n"
-                    f"<:newmember:1268853457855709255> **Online:** `{online_members:,}`\n"
-                    f"<:leave:1268858477997199436> **Leaves Today:** `{leaves_today}`\n"
-                    f"<:ticketbadge:1268879389324611595> **Active Tickets:** `{active_tickets}`\n"
-                    f"<:danger:1268855303768903733> **Warnings:** `{warning_count}`\n"
-                    f"<:star:1268881885480620075> **Starboard:** `{starboard_count}`"
-                ),
+                title="📊  Server Insights",
+                header=header,
+                fields=[
+                    (
+                        "Community",
+                        f"<:members:1268853443968106547> **Members:** `{total_members:,}`\n"
+                        f"<:newmember:1268853457855709255> **Online:** `{online_members:,}`\n"
+                        f"<:leave:1268858477997199436> **Pruned Today:** `{leaves_today:,}`",
+                    ),
+                    (
+                        "Activity",
+                        f"<:ticketbadge:1268879389324611595> **Open Tickets:** `{active_tickets:,}`\n"
+                        f"<:danger:1268855303768903733> **Warnings:** `{warning_count:,}`\n"
+                        f"<:star:1268881885480620075> **Starboard:** `{starboard_count:,}`",
+                    ),
+                ],
                 thumbnail_url=thumb,
                 timestamp=True,
             )
 
             mod_c = make_container(
-                title="<:certified_mod_badge:1268876753883889706> Moderation Insights",
-                description=(
-                    f"**Most Warned Users**\n"
-                    f"{'- ' + chr(10) + '- '.join(warned_lines) if warned_lines else '`None`'}\n\n"
-                    f"**Active Moderators**\n"
-                    f"{'- ' + chr(10) + '- '.join(mods_lines) if mods_lines else '`None`'}\n\n"
-                    f"⚡ AutoMod triggers • Check logs for details"
-                ),
+                title="<:certified_mod_badge:1268876753883889706>  Moderation Insights",
+                header=header,
+                fields=[
+                    ("Most Warned Users", warned_text),
+                    ("Active Moderators", mods_text),
+                ],
+                footer="Total warnings: " + f"{warning_count:,}",
                 thumbnail_url=thumb,
                 timestamp=True,
             )
 
             ticket_c = make_container(
-                title="<:ticketbadge:1268879389324611595> Ticket Analytics",
-                description=(
-                    f"**Stats**\n"
-                    f"📬 **Created:** `{total_tickets}`\n"
-                    f"<:Unlocked:1390689325234258030> **Open:** `{open_tickets}`\n"
-                    f"<:Locked:1390689313930608701> **Closed:** `{closed_tickets}`\n"
-                    f"<:timer:1268872526549745736> **Avg Resolution:** `{f'{avg_res:.1f}m' if avg_res else 'N/A'}`\n\n"
-                    f"<:squaredstaff:1268863165542961172> **Staff Leaderboard**\n"
-                    f"{'- ' + chr(10) + '- '.join(staff_lines) if staff_lines else '`None`'}"
-                ),
+                title="<:ticketbadge:1268879389324611595>  Ticket Analytics",
+                header=header,
+                fields=[
+                    (
+                        "Ticket Volume",
+                        f"📬 **Created:** `{total_tickets:,}`\n"
+                        f"<:Unlocked:1390689325234258030> **Open:** `{open_tickets:,}`\n"
+                        f"<:Locked:1390689313930608701> **Closed:** `{closed_tickets:,}`\n"
+                        f"<:timer:1268872526549745736> **Avg Resolution:** "
+                        f"`{f'{avg_res:.1f}m' if avg_res else 'N/A'}`",
+                    ),
+                    (
+                        "<:squaredstaff:1268863165542961172> Staff Leaderboard",
+                        staff_text,
+                    ),
+                ],
                 thumbnail_url=thumb,
                 timestamp=True,
             )
 
             config_c = make_container(
-                title="<:discordcog:1497265278550016110> Configuration Status",
-                description=(
-                    f"<:wrench:1268855253768339476> **AutoMod:** {check_enabled(automod_config)}\n"
-                    f"<:raidreport:1268857575919714376> **Anti-Alt:** {check_enabled(antialt_config)}\n"
-                    f"<:logs:1497265635183431770> **Logs:** {check_enabled(logs_channel_set)}\n"
-                    f"<:ticketbadge:1268879389324611595> **Tickets:** {self.bot.yes} Enabled"
-                ),
+                title="<:discordcog:1497265278550016110>  Configuration Status",
+                header=header,
+                fields=[
+                    (
+                        "Protection",
+                        f"<:wrench:1268855253768339476> **AutoMod:** {check_enabled(automod_config)}\n"
+                        f"<:raidreport:1268857575919714376> **Anti-Alt:** {check_enabled(antialt_config)}",
+                    ),
+                    (
+                        "Systems",
+                        f"<:logs:1497265635183431770> **Logs:** {check_enabled(logs_channel_set)}\n"
+                        f"<:ticketbadge:1268879389324611595> **Tickets:** {self.bot.yes} Enabled",
+                    ),
+                ],
                 thumbnail_url=thumb,
                 timestamp=True,
             )
@@ -463,18 +511,19 @@ class Mod(Cog, emoji=1268851270136107048):
                 guild.id,
             )
             top_trigger_str = (
-                f"`{top_trigger['trigger_type']}` — `{top_trigger['count']}`"
+                f"`{top_trigger['trigger_type']}` ({top_trigger['count']})"
                 if top_trigger
-                else "`None`"
+                else "*None*"
             )
 
             workflow_c = make_container(
-                title="⚡ Workflow Analytics",
+                title="⚡  Workflow Analytics",
+                header=header,
                 fields=[
                     (
-                        "Workflows",
-                        f"`{workflow_active}` active / `{workflow_total}` total\n"
-                        f"Top trigger: {top_trigger_str}",
+                        "Status",
+                        f"**Active:** `{workflow_active:,}` / `{workflow_total:,}` total\n"
+                        f"**Top Trigger:** {top_trigger_str}",
                     )
                 ],
                 thumbnail_url=thumb,
@@ -667,6 +716,12 @@ class Mod(Cog, emoji=1268851270136107048):
                 channel = ctx.channel
 
             if isinstance(channel, discord.TextChannel):
+                if channel.guild.id != ctx.guild.id:
+                    return await ctx.send(
+                        view=red_view(
+                            description=f"{self.bot.no} Channel must be in this server."
+                        )
+                    )
                 overwrite = channel.overwrites_for(role)
                 overwrite.send_messages = False
                 overwrite.add_reactions = False
@@ -764,6 +819,12 @@ class Mod(Cog, emoji=1268851270136107048):
                 channel = ctx.channel
 
             if isinstance(channel, discord.TextChannel):
+                if channel.guild.id != ctx.guild.id:
+                    return await ctx.send(
+                        view=red_view(
+                            description=f"{self.bot.no} Channel must be in this server."
+                        )
+                    )
                 overwrite = channel.overwrites_for(role)
                 overwrite.send_messages = True
                 overwrite.add_reactions = True
@@ -855,6 +916,12 @@ class Mod(Cog, emoji=1268851270136107048):
                 channel = ctx.channel
 
             if isinstance(channel, discord.TextChannel):
+                if channel.guild.id != ctx.guild.id:
+                    return await ctx.send(
+                        view=red_view(
+                            description=f"{self.bot.no} Channel must be in this server."
+                        )
+                    )
                 overwrite = channel.overwrites_for(role)
                 overwrite.view_channel = False
 
@@ -890,6 +957,12 @@ class Mod(Cog, emoji=1268851270136107048):
                 channel = ctx.channel
 
             if isinstance(channel, discord.TextChannel):
+                if channel.guild.id != ctx.guild.id:
+                    return await ctx.send(
+                        view=red_view(
+                            description=f"{self.bot.no} Channel must be in this server."
+                        )
+                    )
                 overwrite = channel.overwrites_for(role)
                 overwrite.view_channel = True
 
@@ -1301,6 +1374,8 @@ class Mod(Cog, emoji=1268851270136107048):
 
     async def _addrole(self, ctx: Context, user: discord.Member, *, role: discord.Role):
         """Assign role to a user."""
+        if err := self._role_hierarchy_error(ctx, role):
+            return await ctx.send(view=red_view(description=f"{self.bot.no} {err}"))
 
         if role not in user.roles:
             await user.add_roles(role)
@@ -1321,6 +1396,8 @@ class Mod(Cog, emoji=1268851270136107048):
         self, ctx: Context, user: discord.Member, *, role: discord.Role
     ):
         """Remove role from a user."""
+        if err := self._role_hierarchy_error(ctx, role):
+            return await ctx.send(view=red_view(description=f"{self.bot.no} {err}"))
 
         if role in user.roles:
             await user.remove_roles(role)
@@ -1341,12 +1418,8 @@ class Mod(Cog, emoji=1268851270136107048):
         if not ctx.guild:
             return
 
-        if role.position >= ctx.guild.me.top_role.position:
-            return await ctx.send(
-                view=red_view(
-                    description=f"{self.bot.no} You can't clone a role that is above the highest role in the server."
-                )
-            )
+        if err := self._role_hierarchy_error(ctx, role):
+            return await ctx.send(view=red_view(description=f"{self.bot.no} {err}"))
 
         new_role = await ctx.guild.create_role(
             name=role.name,
@@ -1405,6 +1478,8 @@ class Mod(Cog, emoji=1268851270136107048):
         """Delete a role."""
 
         if ctx.guild is not None:
+            if err := self._role_hierarchy_error(ctx, role):
+                return await ctx.send(view=red_view(description=f"{self.bot.no} {err}"))
             if role in ctx.guild.roles:
                 await role.delete()
                 await ctx.send(
@@ -1462,6 +1537,12 @@ class Mod(Cog, emoji=1268851270136107048):
 
     async def _delete_channel(self, ctx: Context, channel: discord.TextChannel):
         """Delete a channel."""
+        if ctx.guild and channel.guild.id != ctx.guild.id:
+            return await ctx.send(
+                view=red_view(
+                    description=f"{self.bot.no} Channel must be in this server."
+                )
+            )
 
         await channel.delete()
         await ctx.send(
@@ -1866,6 +1947,11 @@ class Mod(Cog, emoji=1268851270136107048):
             banned: list[str] = []
             for user_id in ids:
                 member = ctx.guild.get_member(user_id)
+                if (
+                    member is not None
+                    and self._hierarchy_error(ctx, member) is not None
+                ):
+                    continue
                 try:
                     await ctx.guild.ban(
                         member or discord.Object(id=user_id), reason=audit
@@ -1980,6 +2066,22 @@ class Mod(Cog, emoji=1268851270136107048):
         clear: bool = False,
     ) -> Any:
         """List warnings; supply warn_id to delete one or clear:true for all."""
+        is_mod = (
+            isinstance(ctx.author, discord.Member)
+            and ctx.author.guild_permissions.manage_messages
+        )
+        if (
+            clear
+            or warn_id is not None
+            or (member is not None and member != ctx.author)
+        ):
+            if not is_mod:
+                return await ctx.send(
+                    view=red_view(
+                        description=f"{self.bot.no} You need the **Manage Messages** permission to manage or view other members' warnings."
+                    )
+                )
+
         if clear:
             if member is None:
                 return await ctx.send(
@@ -1990,7 +2092,7 @@ class Mod(Cog, emoji=1268851270136107048):
             try:
                 await premium(Feature.MODERATION_ADVANCED).predicate(ctx)
             except commands.CheckFailure as exc:
-                return await ctx.send(view=red_view(description=str(exc)))
+                return await ctx.send(view=red_view(description=f"{self.bot.no} {exc}"))
             await self._clearwarns(ctx, member)
         elif warn_id is not None:
             if member is None:
@@ -2101,7 +2203,7 @@ class Mod(Cog, emoji=1268851270136107048):
             try:
                 await premium(Feature.PROTECTION_LOCKDOWN).predicate(ctx)
             except commands.CheckFailure as exc:
-                return await ctx.send(view=red_view(description=str(exc)))
+                return await ctx.send(view=red_view(description=f"{self.bot.no} {exc}"))
             if locked:
                 await self._lock_server(ctx, role)
             else:
@@ -2185,6 +2287,7 @@ class Mod(Cog, emoji=1268851270136107048):
         self,
         ctx: Context,
         channel: discord.TextChannel | None = None,
+        *,
         modules: str = "",
     ) -> Any:
         """Set the log channel and/or the events that are logged."""
@@ -2241,6 +2344,7 @@ async def _reject_target(
 
 @discord.app_commands.context_menu(name="Ban")
 @discord.app_commands.guild_only()
+@discord.app_commands.default_permissions(ban_members=True)
 @discord.app_commands.checks.has_permissions(ban_members=True)
 @discord.app_commands.checks.bot_has_permissions(ban_members=True)
 @discord.app_commands.checks.cooldown(1, 10, key=_context_cooldown_key)
@@ -2254,6 +2358,7 @@ async def ban_context(interaction: discord.Interaction, member: discord.Member) 
 
 @discord.app_commands.context_menu(name="Kick")
 @discord.app_commands.guild_only()
+@discord.app_commands.default_permissions(kick_members=True)
 @discord.app_commands.checks.has_permissions(kick_members=True)
 @discord.app_commands.checks.bot_has_permissions(kick_members=True)
 @discord.app_commands.checks.cooldown(1, 10, key=_context_cooldown_key)
@@ -2269,6 +2374,7 @@ async def kick_context(
 
 @discord.app_commands.context_menu(name="Warn")
 @discord.app_commands.guild_only()
+@discord.app_commands.default_permissions(manage_messages=True)
 @discord.app_commands.checks.has_permissions(manage_messages=True)
 @discord.app_commands.checks.cooldown(1, 5, key=_context_cooldown_key)
 async def warn_context(
@@ -2283,6 +2389,7 @@ async def warn_context(
 
 @discord.app_commands.context_menu(name="Timeout")
 @discord.app_commands.guild_only()
+@discord.app_commands.default_permissions(moderate_members=True)
 @discord.app_commands.checks.has_permissions(moderate_members=True)
 @discord.app_commands.checks.bot_has_permissions(moderate_members=True)
 @discord.app_commands.checks.cooldown(1, 5, key=_context_cooldown_key)
@@ -2298,6 +2405,7 @@ async def timeout_context(
 
 @discord.app_commands.context_menu(name="View Cases")
 @discord.app_commands.guild_only()
+@discord.app_commands.default_permissions(manage_messages=True)
 @discord.app_commands.checks.has_permissions(manage_messages=True)
 @discord.app_commands.checks.cooldown(1, 5, key=_context_cooldown_key)
 async def view_cases_context(
@@ -2311,6 +2419,7 @@ async def view_cases_context(
 
 @discord.app_commands.context_menu(name="Delete")
 @discord.app_commands.guild_only()
+@discord.app_commands.default_permissions(manage_messages=True)
 @discord.app_commands.checks.has_permissions(manage_messages=True)
 @discord.app_commands.checks.bot_has_permissions(manage_messages=True)
 @discord.app_commands.checks.cooldown(1, 5, key=_context_cooldown_key)
@@ -2334,6 +2443,7 @@ async def delete_context(
 
 @discord.app_commands.context_menu(name="Warn Author")
 @discord.app_commands.guild_only()
+@discord.app_commands.default_permissions(manage_messages=True)
 @discord.app_commands.checks.has_permissions(manage_messages=True)
 @discord.app_commands.checks.cooldown(1, 5, key=_context_cooldown_key)
 async def warn_author_context(

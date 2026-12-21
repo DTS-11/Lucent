@@ -58,26 +58,50 @@ async def _guild_tier(bot: Lucent, guild_id: int) -> Tier:
     return Tier.FREE
 
 
-_UPDATE_ITEM_FIELDS = frozenset({"emoji", "label", "description"})
-_UPDATE_MENU_FIELDS = frozenset(
-    {"mode", "title", "description", "max_selections", "required_role_id"}
-)
+_UPDATE_ITEM_QUERIES: dict[str, str] = {
+    "emoji": (
+        "UPDATE role_menu_items SET emoji=$1 WHERE menu_id=$2 AND role_id=$3 "
+        "AND EXISTS (SELECT 1 FROM role_menus WHERE id=$2 AND guild_id=$4)"
+    ),
+    "label": (
+        "UPDATE role_menu_items SET label=$1 WHERE menu_id=$2 AND role_id=$3 "
+        "AND EXISTS (SELECT 1 FROM role_menus WHERE id=$2 AND guild_id=$4)"
+    ),
+    "description": (
+        "UPDATE role_menu_items SET description=$1 WHERE menu_id=$2 AND role_id=$3 "
+        "AND EXISTS (SELECT 1 FROM role_menus WHERE id=$2 AND guild_id=$4)"
+    ),
+}
+_UPDATE_MENU_QUERIES: dict[str, str] = {
+    "mode": (
+        "UPDATE role_menus SET mode=$1, updated_at=NOW() WHERE id=$2 AND guild_id=$3"
+    ),
+    "title": (
+        "UPDATE role_menus SET title=$1, updated_at=NOW() WHERE id=$2 AND guild_id=$3"
+    ),
+    "description": (
+        "UPDATE role_menus SET description=$1, updated_at=NOW() "
+        "WHERE id=$2 AND guild_id=$3"
+    ),
+    "max_selections": (
+        "UPDATE role_menus SET max_selections=$1, updated_at=NOW() "
+        "WHERE id=$2 AND guild_id=$3"
+    ),
+    "required_role_id": (
+        "UPDATE role_menus SET required_role_id=$1, updated_at=NOW() "
+        "WHERE id=$2 AND guild_id=$3"
+    ),
+}
 
 
 async def _update_item(
     bot: Lucent, guild_id: int, menu_id: int, role_id: int, field: str, value: object
 ) -> bool:
     """Update one role-menu item, scoped to the caller's guild."""
-    if field not in _UPDATE_ITEM_FIELDS or not bot.db:
+    query = _UPDATE_ITEM_QUERIES.get(field)
+    if not query or not bot.db:
         return False
-    status = await bot.db.execute(
-        f"UPDATE role_menu_items SET {field}=$1 WHERE menu_id=$2 AND role_id=$3 "
-        "AND EXISTS (SELECT 1 FROM role_menus WHERE id=$2 AND guild_id=$4)",
-        value,
-        menu_id,
-        role_id,
-        guild_id,
-    )
+    status = await bot.db.execute(query, value, menu_id, role_id, guild_id)
     return _rowcount(status) > 0
 
 
@@ -85,15 +109,10 @@ async def _update_menu(
     bot: Lucent, guild_id: int, menu_id: int, field: str, value: object
 ) -> bool:
     """Update one role-menu setting, scoped to the caller's guild."""
-    if field not in _UPDATE_MENU_FIELDS or not bot.db:
+    query = _UPDATE_MENU_QUERIES.get(field)
+    if not query or not bot.db:
         return False
-    status = await bot.db.execute(
-        f"UPDATE role_menus SET {field}=$1, updated_at=NOW() "
-        "WHERE id=$2 AND guild_id=$3",
-        value,
-        menu_id,
-        guild_id,
-    )
+    status = await bot.db.execute(query, value, menu_id, guild_id)
     return _rowcount(status) > 0
 
 
@@ -173,6 +192,14 @@ class RoleMenus(Cog, emoji=1268853457855709255):
 
         if not ctx.guild or not self.bot.db:
             return
+
+        name = name.strip()
+        if not name or len(name) > 100:
+            return await ctx.send(
+                view=red_view(
+                    description=f"{self.bot.no} Menu name must be between 1 and 100 characters."
+                )
+            )
 
         type_ = type_.lower()
         type_ = _TYPE_ALIASES.get(type_, type_)
@@ -389,6 +416,28 @@ class RoleMenus(Cog, emoji=1268853457855709255):
         if not menu:
             return
 
+        if role.is_default() or role.managed:
+            return await ctx.send(
+                view=red_view(
+                    description=(
+                        f"{self.bot.no} {role.mention} cannot be assigned by a role menu."
+                    )
+                )
+            )
+
+        if (
+            ctx.author != ctx.guild.owner
+            and isinstance(ctx.author, discord.Member)
+            and role >= ctx.author.top_role
+        ):
+            return await ctx.send(
+                view=red_view(
+                    description=(
+                        f"{self.bot.no} {role.mention} is at or above your top role."
+                    )
+                )
+            )
+
         if role >= ctx.guild.me.top_role:
             return await ctx.send(
                 view=red_view(
@@ -399,15 +448,31 @@ class RoleMenus(Cog, emoji=1268853457855709255):
                 )
             )
 
-        count = (
-            await self.bot.db.fetchval(
-                "SELECT COUNT(*) FROM role_menu_items WHERE menu_id=$1 "
-                "AND EXISTS (SELECT 1 FROM role_menus WHERE id=$1 AND guild_id=$2)",
-                menu_id,
-                ctx.guild.id,
-            )
-            or 0
-        )
+        clean_label = label.strip()[:80] or None
+        async with self.bot.db.acquire() as connection:
+            async with connection.transaction():
+                await connection.execute("SELECT pg_advisory_xact_lock(1, $1)", menu_id)
+                count = (
+                    await connection.fetchval(
+                        "SELECT COUNT(*) FROM role_menu_items WHERE menu_id=$1 "
+                        "AND EXISTS (SELECT 1 FROM role_menus WHERE id=$1 AND guild_id=$2)",
+                        menu_id,
+                        ctx.guild.id,
+                    )
+                    or 0
+                )
+                if count >= DISCORD_MAX_ITEMS:
+                    result = None
+                else:
+                    result = await connection.execute(
+                        "INSERT INTO role_menu_items (menu_id, role_id, label, position) "
+                        "VALUES ($1,$2,$3,$4) ON CONFLICT (menu_id, role_id) DO NOTHING",
+                        menu_id,
+                        role.id,
+                        clean_label,
+                        count,
+                    )
+
         if count >= DISCORD_MAX_ITEMS:
             return await ctx.send(
                 view=red_view(
@@ -417,15 +482,7 @@ class RoleMenus(Cog, emoji=1268853457855709255):
                 )
             )
 
-        result = await self.bot.db.execute(
-            "INSERT INTO role_menu_items (menu_id, role_id, label, position) "
-            "VALUES ($1,$2,$3,$4) ON CONFLICT (menu_id, role_id) DO NOTHING",
-            menu_id,
-            role.id,
-            (label.strip() or None),
-            count,
-        )
-        if _rowcount(result) == 0:
+        if result is None or _rowcount(result) == 0:
             return await ctx.send(
                 view=orange_view(
                     description=f"{self.bot.no} {role.mention} is already in menu `#{menu_id}`."
@@ -484,6 +541,12 @@ class RoleMenus(Cog, emoji=1268853457855709255):
 
         if not ctx.guild or not self.bot.db:
             return
+
+        emoji = emoji.strip()
+        if not emoji:
+            return await ctx.send(
+                view=red_view(description=f"{self.bot.no} Emoji cannot be empty.")
+            )
 
         menu = await _resolve_menu(ctx, menu_id)
         if not menu:
@@ -746,6 +809,13 @@ class RoleMenus(Cog, emoji=1268853457855709255):
 
         if not ctx.guild or not self.bot.db:
             return
+
+        if channel.guild.id != ctx.guild.id:
+            return await ctx.send(
+                view=red_view(
+                    description=f"{self.bot.no} Channel must be in this server."
+                )
+            )
 
         menu = await _resolve_menu(ctx, menu_id)
         if not menu:

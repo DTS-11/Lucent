@@ -6,7 +6,10 @@ buttons and selects keep working after a restart.
 
 from __future__ import annotations
 
+import datetime
 import logging
+
+from discord.ext import tasks
 
 from core.bot import Lucent
 from core.cog import Cog
@@ -15,18 +18,21 @@ from utils.ui import (
     TicketSettings,
     TicketView,
     _fetch_items,
+    refresh_menu,
 )
 
 logger = logging.getLogger("bot")
 
 
 class RoleMenuEvents(Cog):
-    """Persistent view registration for role menus."""
+    """Persistent view registration and automatic refresh sync for role menus."""
 
     def __init__(self, bot: Lucent):
         self.bot = bot
+        self._last_sync_at: datetime.datetime | None = None
 
     async def cog_load(self) -> None:
+        self._last_sync_at = datetime.datetime.now(datetime.timezone.utc)
         if not self.bot.db:
             return
         rows = await self.bot.db.fetch(
@@ -41,6 +47,50 @@ class RoleMenuEvents(Cog):
                 self.bot.add_view(view, message_id=menu["message_id"])
             except Exception as e:
                 logger.warning("Failed to register role menu %s: %s", menu["id"], e)
+        if not self._sync_updated_menus.is_running():
+            self._sync_updated_menus.start()
+
+    async def cog_unload(self) -> None:
+        if self._sync_updated_menus.is_running():
+            self._sync_updated_menus.cancel()
+
+    async def sync_updated_menus_once(self) -> int:
+        """Refresh any posted role menus updated in the DB since the last check."""
+        if not self.bot.db:
+            return 0
+        if self._last_sync_at is None:
+            self._last_sync_at = datetime.datetime.now(datetime.timezone.utc)
+            return 0
+
+        rows = await self.bot.db.fetch(
+            "SELECT id, guild_id, updated_at FROM role_menus "
+            "WHERE message_id IS NOT NULL AND updated_at > $1 "
+            "ORDER BY updated_at ASC",
+            self._last_sync_at,
+        )
+        refreshed = 0
+        for row in rows:
+            try:
+                await refresh_menu(self.bot, row["id"], row["guild_id"])
+                refreshed += 1
+            except Exception as exc:
+                logger.warning(
+                    "Failed to auto-refresh role menu %s: %s", row["id"], exc
+                )
+            if row["updated_at"] > self._last_sync_at:
+                self._last_sync_at = row["updated_at"]
+        return refreshed
+
+    @tasks.loop(seconds=10)
+    async def _sync_updated_menus(self) -> None:
+        try:
+            await self.sync_updated_menus_once()
+        except Exception as exc:
+            logger.warning("Role menu sync loop error: %s", exc)
+
+    @_sync_updated_menus.before_loop
+    async def _before_sync_updated_menus(self) -> None:
+        await self.bot.wait_until_ready()
 
 
 class TicketInteractions(Cog):

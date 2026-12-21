@@ -160,3 +160,90 @@ def test_on_voice_state_update_uses_utc_timestamp() -> None:
     assert len(bot.sent_logs) == 1
     text = _container_text(bot.sent_logs[0][1])
     assert "<t:" in text
+
+
+def test_all_modules_sends_member_events_on_free_tier() -> None:
+    class _FreeEntitlements:
+        async def tier_for(self, guild_id: int) -> Tier:
+            return Tier.FREE
+
+    class _Role:
+        def __init__(self, role_id: int) -> None:
+            self.id = role_id
+            self.mention = f"<@&{role_id}>"
+
+        def is_default(self) -> bool:
+            return False
+
+    cog, bot = _make_cog()
+    bot.entitlements = _FreeEntitlements()
+
+    role_a = _Role(1)
+    role_b = _Role(2)
+    before = SimpleNamespace(
+        id=42,
+        guild=SimpleNamespace(id=1),
+        roles=[role_a],
+        nick=None,
+        mention="<@42>",
+        __str__=lambda self: "Alice#0001",
+    )
+    after = SimpleNamespace(
+        id=42,
+        guild=SimpleNamespace(id=1),
+        roles=[role_a, role_b],
+        nick="Ali",
+        mention="<@42>",
+        __str__=lambda self: "Alice#0001",
+    )
+    asyncio.run(cog.member_role_update(cast(Any, before), cast(Any, after)))
+    asyncio.run(cog.member_nickname_update(cast(Any, before), cast(Any, after)))
+    assert len(bot.sent_logs) == 2
+    assert "Member Roles Updated" in _container_text(bot.sent_logs[0][1])
+    assert "Nickname Updated" in _container_text(bot.sent_logs[1][1])
+
+
+def test_on_member_remove_kick_then_leave_does_not_deadlock() -> None:
+    async def run() -> None:
+        cog, bot = _make_cog()
+        bot.loop = asyncio.get_running_loop()  # type: ignore[attr-defined]
+        kicker = SimpleNamespace(
+            id=100,
+            mention="<@100>",
+            __str__=lambda self: "Mod#0001",
+        )
+        guild = SimpleNamespace(id=1, member_count=10, get_member=lambda _id: kicker)
+        kicked_member = SimpleNamespace(
+            id=201,
+            guild=guild,
+            roles=[],
+            joined_at=None,
+            mention="<@201>",
+            display_avatar=SimpleNamespace(url="https://example.com/1.png"),
+            __str__=lambda self: "Kicked#0001",
+        )
+        left_member = SimpleNamespace(
+            id=202,
+            guild=guild,
+            roles=[],
+            joined_at=None,
+            mention="<@202>",
+            display_avatar=SimpleNamespace(url="https://example.com/2.png"),
+            __str__=lambda self: "Left#0002",
+        )
+
+        async def fake_check_if_kick(member: Any) -> Any:
+            return kicker if member.id == 201 else None
+
+        cog.check_if_kick = fake_check_if_kick  # type: ignore[method-assign]
+        await asyncio.wait_for(
+            cog.on_member_remove(cast(Any, kicked_member)), timeout=1.0
+        )
+        await asyncio.wait_for(
+            cog.on_member_remove(cast(Any, left_member)), timeout=1.0
+        )
+        assert len(bot.sent_logs) == 2
+        assert "Member Kicked" in _container_text(bot.sent_logs[0][1])
+        assert "Member Left" in _container_text(bot.sent_logs[1][1])
+
+    asyncio.run(run())

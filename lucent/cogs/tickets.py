@@ -65,6 +65,9 @@ class Tickets(Cog, emoji=1268867314292625469):
         if not ctx.guild or not self.bot.db:
             return await self._fail(ctx, "Database unavailable.")
 
+        if channel.guild.id != ctx.guild.id:
+            return await self._fail(ctx, "Channel must be in this server.")
+
         panel_container = make_container(
             title="Support Tickets",
             description=(

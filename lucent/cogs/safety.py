@@ -549,6 +549,29 @@ class AntiAlts(Cog, emoji=1268851128548724756):
         if not ctx.guild or not self.bot.db:
             return
 
+        if role.is_default() or role.managed:
+            return await ctx.send(
+                view=red_view(
+                    description=f"{self.bot.no} {role.mention} cannot be used as a restricted role."
+                )
+            )
+        if (
+            ctx.author != ctx.guild.owner
+            and isinstance(ctx.author, discord.Member)
+            and role >= ctx.author.top_role
+        ):
+            return await ctx.send(
+                view=red_view(
+                    description=f"{self.bot.no} {role.mention} is at or above your top role."
+                )
+            )
+        if role >= ctx.guild.me.top_role:
+            return await ctx.send(
+                view=red_view(
+                    description=f"{self.bot.no} {role.mention} is at or above my top role."
+                )
+            )
+
         data = await self._get_data(ctx.guild.id)
         if not data or not data["enabled"]:
             return await ctx.send(
@@ -567,6 +590,7 @@ class AntiAlts(Cog, emoji=1268851128548724756):
 
     @antialt.command(name="status")
     @commands.guild_only()
+    @commands.has_permissions(manage_guild=True)
     async def antialt_status(self, ctx: Context):
         """Show the current Anti-Alt configuration."""
 
@@ -1390,6 +1414,13 @@ class AutoModeration(Cog, emoji=1268880500248936491):
 
         if not ctx.guild:
             return
+
+        if channel.guild.id != ctx.guild.id:
+            return await ctx.send(
+                view=red_view(
+                    description=f"{self.bot.no} Channel must be in this server."
+                )
+            )
 
         module = module.lower()
         state = state.lower()
