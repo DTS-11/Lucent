@@ -2,8 +2,11 @@
 
 from __future__ import annotations
 
+import time
 from copy import deepcopy
 from typing import Any
+
+_CACHE_TTL_SECONDS = 30.0
 
 LOG_MODULES = (
     "all",
@@ -27,15 +30,19 @@ class LogService:
     def __init__(self, pool: Any | None) -> None:
         self.db = pool
         self._cache: dict[int, dict[str, Any]] = {}
+        self._cache_expires: dict[int, float] = {}
 
     def invalidate(self, guild_id: int | None = None) -> None:
         if guild_id is None:
             self._cache.clear()
+            self._cache_expires.clear()
         else:
             self._cache.pop(guild_id, None)
+            self._cache_expires.pop(guild_id, None)
 
     async def get(self, guild_id: int) -> dict[str, Any]:
-        if guild_id in self._cache:
+        now = time.monotonic()
+        if guild_id in self._cache and self._cache_expires.get(guild_id, 0.0) > now:
             return deepcopy(self._cache[guild_id])
 
         config: dict[str, Any] = {
@@ -54,6 +61,7 @@ class LogService:
                 config["log_modules"] = list(row["log_modules"] or ["all"])
 
         self._cache[guild_id] = deepcopy(config)
+        self._cache_expires[guild_id] = time.monotonic() + _CACHE_TTL_SECONDS
         return config
 
     async def get_channel_id(self, guild_id: int) -> int | None:
@@ -103,6 +111,7 @@ class LogService:
         if modules is not None:
             config["log_modules"] = list(modules)
         self._cache[guild_id] = deepcopy(config)
+        self._cache_expires[guild_id] = time.monotonic() + _CACHE_TTL_SECONDS
         return config
 
     async def set_modules(
@@ -140,4 +149,5 @@ class LogService:
         config = await self.get(guild_id)
         config["log_modules"] = list(normalized)
         self._cache[guild_id] = deepcopy(config)
+        self._cache_expires[guild_id] = time.monotonic() + _CACHE_TTL_SECONDS
         return normalized, removed

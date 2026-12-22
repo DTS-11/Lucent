@@ -203,6 +203,13 @@ class Mod(Cog, emoji=1268851270136107048):
             return "I can't target someone with an equal or higher role."
         return None
 
+    async def _reject_hierarchy(self, ctx: Context, member: discord.Member) -> bool:
+        """Send an error and return True when *member* fails hierarchy checks."""
+        if err := self._hierarchy_error(ctx, member):
+            await ctx.send(view=red_view(description=f"{self.bot.no} {err}"))
+            return True
+        return False
+
     @staticmethod
     def _role_hierarchy_error(ctx: Context, role: discord.Role) -> str | None:
         """Return a reason why a role cannot be managed by the caller or bot, if any."""
@@ -587,6 +594,8 @@ class Mod(Cog, emoji=1268851270136107048):
     async def _modnick(self, ctx: Context, member: discord.Member):
         """Sets a random moderated nickname."""
 
+        if await self._reject_hierarchy(ctx, member):
+            return
         try:
             nick = f"Moderated Nickname {uuid.uuid4()}"[:24]
             await member.edit(nick=nick)
@@ -604,6 +613,8 @@ class Mod(Cog, emoji=1268851270136107048):
     async def _setnick(self, ctx: Context, member: discord.Member, *, nick: str):
         """Sets a custom nickname."""
 
+        if await self._reject_hierarchy(ctx, member):
+            return
         try:
             await member.edit(nick=nick)
             await ctx.send(
@@ -623,10 +634,14 @@ class Mod(Cog, emoji=1268851270136107048):
         and renames them as "Moderated Nickname"
         """
 
+        if await self._reject_hierarchy(ctx, member):
+            return
         try:
-            if member.display_name[
-                0
-            ] in ANTIHOIST_CHARS and not member.display_name.startswith("[AFK] "):
+            if (
+                member.display_name
+                and member.display_name[0] in ANTIHOIST_CHARS
+                and not member.display_name.startswith("[AFK] ")
+            ):
                 await member.edit(
                     nick="Moderated Nickname",
                     reason=f"Decancered member (req. by: {ctx.author}).",
@@ -636,8 +651,7 @@ class Mod(Cog, emoji=1268851270136107048):
                         description=f"{self.bot.yes} Successfully decancered {member.mention}"
                     )
                 )
-
-            if ANTIHOIST_CHARS not in member.display_name[0]:
+            else:
                 await ctx.send(
                     view=red_view(
                         description=f"{self.bot.no} No special characters found."
@@ -1088,6 +1102,8 @@ class Mod(Cog, emoji=1268851270136107048):
     async def _kick(self, ctx: Context, member: discord.Member, *, reason: str | None):
         """Kicks a member."""
 
+        if await self._reject_hierarchy(ctx, member):
+            return
         reason = reason or f"Kicked by {ctx.author} (ID: {ctx.author.id})"
         await member.kick(reason=reason)
         if ctx.guild:
@@ -1119,15 +1135,25 @@ class Mod(Cog, emoji=1268851270136107048):
                 )
             )
 
+        kicked = 0
         for member in targets:
-            reason = reason or f"Kicked by {ctx.author} (ID: {ctx.author.id})"
-            await member.kick(reason=reason)
+            if self._hierarchy_error(ctx, member) is not None:
+                continue
+            item_reason = reason or f"Kicked by {ctx.author} (ID: {ctx.author.id})"
+            await member.kick(reason=item_reason)
             if ctx.guild:
                 await self.moderation.record_manual(
-                    ctx.guild.id, member.id, ctx.author.id, "kick", reason=reason
+                    ctx.guild.id, member.id, ctx.author.id, "kick", reason=item_reason
                 )
+            kicked += 1
+        if kicked == 0:
+            return await ctx.send(
+                view=red_view(
+                    description=f"{self.bot.no} Could not kick any of those members due to role hierarchy."
+                )
+            )
         await ctx.send(
-            view=green_view(description=f"{self.bot.yes} Kicked {len(targets)} members")
+            view=green_view(description=f"{self.bot.yes} Kicked {kicked} member(s)")
         )
 
     async def _ban(self, ctx: Context, member: str, *, reason: str | None):
@@ -1150,8 +1176,18 @@ class Mod(Cog, emoji=1268851270136107048):
             )
 
         user_id = ids[0]
+        if user_id == ctx.author.id:
+            return await ctx.send(
+                view=red_view(description=f"{self.bot.no} You can't target yourself.")
+            )
+        if ctx.bot.user is not None and user_id == ctx.bot.user.id:
+            return await ctx.send(
+                view=red_view(description=f"{self.bot.no} You can't target me.")
+            )
         target = ctx.guild.get_member(user_id)
         if target is not None:
+            if await self._reject_hierarchy(ctx, target):
+                return
             await target.ban(reason=f"{reason}")
             await self.moderation.record_manual(
                 ctx.guild.id, user_id, ctx.author.id, "ban", reason=reason
@@ -1251,14 +1287,24 @@ class Mod(Cog, emoji=1268851270136107048):
             )
 
         audit = reason or f"Banned by {ctx.author} (ID: {ctx.author.id})"
+        banned = 0
         for target in targets:
+            if self._hierarchy_error(ctx, target) is not None:
+                continue
             await target.ban(reason=audit)
             if ctx.guild:
                 await self.moderation.record_manual(
                     ctx.guild.id, target.id, ctx.author.id, "ban", reason=audit
                 )
+            banned += 1
             await ctx.send(
                 view=green_view(description=f"{self.bot.yes} Banned {target}")
+            )
+        if banned == 0:
+            await ctx.send(
+                view=red_view(
+                    description=f"{self.bot.no} Could not ban any of those members due to role hierarchy."
+                )
             )
 
     async def _softban(
@@ -1327,6 +1373,8 @@ class Mod(Cog, emoji=1268851270136107048):
         Use 5m for 5 mins, 1h for 1 hour etc...
         """
 
+        if await self._reject_hierarchy(ctx, member):
+            return
         reason = reason or f"Action done by {ctx.author}"
         _, error = _validate_duration(duration)
         if error is not None:
@@ -1357,6 +1405,8 @@ class Mod(Cog, emoji=1268851270136107048):
     ):
         """Removes a member from timeout."""
 
+        if await self._reject_hierarchy(ctx, member):
+            return
         reason = reason or f"Action done by {ctx.author}"
         await member.timeout(None, reason=reason)
         if ctx.guild:

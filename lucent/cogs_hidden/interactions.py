@@ -117,11 +117,9 @@ class TicketInteractions(Cog):
                 )
                 self.bot.add_view(view, message_id=panel["message_id"])
 
-            open_threads = await self.bot.db.fetch(
-                "SELECT thread_id FROM tickets WHERE status='open' AND closed_at IS NULL"
-            )
-            for row in open_threads:
-                self.bot.add_view(TicketSettings(row["thread_id"], self.bot))
+            # TicketSettings resolves the target thread from interaction.channel_id,
+            # so a single persistent registration handles all open ticket threads.
+            self.bot.add_view(TicketSettings(0, self.bot))
         except Exception as exc:
             logger.warning("Failed to restore ticket views: %s", exc)
 

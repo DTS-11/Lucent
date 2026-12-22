@@ -1,9 +1,9 @@
 # Privacy Policy
 
-**Effective Date:** [EFFECTIVE DATE — COMPLETE MANUALLY]  
-**Last Updated:** [LAST UPDATED DATE — COMPLETE MANUALLY]
+**Effective Date:** December 22, 2026  
+**Last Updated:** December 22, 2026
 
-This Privacy Policy explains how **[OPERATOR / LEGAL ENTITY NAME — COMPLETE MANUALLY]** ("Lucent", "we", "us", or "our") collects, processes, stores, and deletes information when you use the hosted **Lucent** Discord bot, the **Lucent** web dashboard (`lucentbot.app`), and related hosted services (the "Service").
+This Privacy Policy explains how **DTS (Lucent)** ("Lucent", "we", "us", or "our") collects, processes, stores, and deletes information when you use the hosted **Lucent** Discord bot, the **Lucent** web dashboard (`lucentbot.app`), and related hosted services (the "Service").
 
 > **Self-Hosted Instances:** Lucent's bot source code is source-available under [LICENSE](./LICENSE). If you interact with a self-hosted instance operated by someone else, that operator's own database and privacy practices apply, not this Policy.
 
@@ -57,7 +57,7 @@ We do not share your data with third parties except as necessary to operate the 
 
 - **Discord:** All bot interactions, messages, and log outputs occur through Discord's API and are subject to Discord's Privacy Policy.
 - **Polar:** Handles paid subscription checkout and billing for `lucentbot.app/premium`.
-- **Infrastructure Providers:** [HOSTING / DATABASE PROVIDER(S) — COMPLETE MANUALLY IF REQUIRED]
+- **Infrastructure Providers:** Vercel (web dashboard hosting) and Supabase (PostgreSQL database hosting), in addition to our self-operated bot runtime.
 - **Legal Compliance:** We may disclose information if required to comply with valid legal process or protect the rights, safety, and security of users or the Service.
 
 ---
@@ -74,7 +74,7 @@ We do not share your data with third parties except as necessary to operate the 
 
 Depending on your jurisdiction, you may have rights to access, correct, or delete personal data associated with your Discord user ID or server.
 
-- **Requesting Deletion or Access:** Contact us at **[CONTACT EMAIL — COMPLETE MANUALLY]** or open a support request in our Discord support server (<https://discord.gg/WhNVDTF>).
+- **Requesting Deletion or Access:** Contact us at **officialdts11@gmail.com** or open a support request in our Discord support server (<https://discord.gg/WhNVDTF>).
 - **Verification:** We may ask you to verify ownership of the relevant Discord user ID or server before fulfilling a request.
 - Note that Discord log messages or ticket transcripts already posted into a Discord server's channels are controlled by that server's administrators within Discord.
 
@@ -94,7 +94,6 @@ We may update this Privacy Policy from time to time. We will post the updated ve
 
 ## 8. Contact
 
-- **Operator / Data Controller:** [OPERATOR / LEGAL ENTITY NAME — COMPLETE MANUALLY]
-- **Email:** [CONTACT EMAIL — COMPLETE MANUALLY]
-- **Address:** [BUSINESS / MAILING ADDRESS — COMPLETE MANUALLY IF REQUIRED]
+- **Operator / Data Controller:** DTS (Lucent)
+- **Email:** officialdts11@gmail.com
 - **Discord Support Server:** <https://discord.gg/WhNVDTF>

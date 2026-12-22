@@ -1,9 +1,9 @@
 # Terms of Service
 
-**Effective Date:** [EFFECTIVE DATE — COMPLETE MANUALLY]  
-**Last Updated:** [LAST UPDATED DATE — COMPLETE MANUALLY]
+**Effective Date:** December 22, 2026  
+**Last Updated:** December 22, 2026
 
-These Terms of Service ("Terms") govern your access to and use of the hosted **Lucent** Discord bot, the **Lucent** web dashboard at `lucentbot.app`, and any related hosted services (collectively, the "Service") operated by **[OPERATOR / LEGAL ENTITY NAME — COMPLETE MANUALLY]** ("Lucent", "we", "us", or "our").
+These Terms of Service ("Terms") govern your access to and use of the hosted **Lucent** Discord bot, the **Lucent** web dashboard at `lucentbot.app`, and any related hosted services (collectively, the "Service") operated by **DTS (Lucent)** ("Lucent", "we", "us", or "our").
 
 By inviting or using the hosted Lucent Discord bot, accessing `lucentbot.app`, or purchasing a subscription, you agree to these Terms. If you do not agree, do not use the Service.
 
@@ -51,7 +51,7 @@ Lucent offers a **Free** (`$0`) plan and paid server subscription plans (**Plus*
 
 - **Billing Processor:** Paid subscriptions are processed through **Polar** (`lucentbot.app/premium`). Your payment relationship and payment method handling are subject to Polar's terms and privacy practices.
 - **Renewals & Cancellation:** Paid plans renew on a monthly cycle unless cancelled prior to the end of the current billing period. If cancelled during an active period, paid entitlements remain active until `current_period_end`, after which the server reverts to the Free tier.
-- **Refunds:** [REFUND POLICY — COMPLETE MANUALLY (e.g., statutory rights / refund window / non-refundable policy)]
+- **Refunds:** Subscriptions are generally non-refundable once a billing period has begun, except where required by applicable law or at our discretion for verified billing errors. You may cancel anytime prior to renewal to avoid future charges.
 - **Plan Changes:** We may adjust plan pricing, quotas, or feature availability with reasonable advance notice for existing subscribers.
 
 ---
@@ -67,7 +67,7 @@ Lucent offers a **Free** (`$0`) plan and paid server subscription plans (**Plus*
 ## 6. Intellectual Property
 
 - **Bot Source Code:** The Lucent Discord bot source code in this repository is licensed under the [Lucent Source-Available License](./LICENSE) (which is a source-available license, not an OSI-approved Open Source license).
-- **Web Dashboard & Hosted Service:** The `lucentbot.app` web dashboard, hosted infrastructure, and any non-public components remain proprietary to **[OPERATOR / LEGAL ENTITY NAME — COMPLETE MANUALLY]**.
+- **Web Dashboard & Hosted Service:** The `lucentbot.app` web dashboard, hosted infrastructure, and any non-public components remain proprietary to **DTS (Lucent)**.
 - **Trademarks & Branding:** All rights in the Lucent name, logo, and branding are reserved. Nothing in these Terms grants you a license to use Lucent branding without prior written permission.
 
 ---
@@ -92,15 +92,15 @@ TO THE MAXIMUM EXTENT PERMITTED BY APPLICABLE LAW, THE SERVICE IS PROVIDED "AS I
 
 ## 10. Limitation of Liability
 
-TO THE MAXIMUM EXTENT PERMITTED BY APPLICABLE LAW, **[OPERATOR / LEGAL ENTITY NAME — COMPLETE MANUALLY]** SHALL NOT BE LIABLE FOR ANY INDIRECT, INCIDENTAL, SPECIAL, CONSEQUENTIAL, OR PUNITIVE DAMAGES, OR ANY LOSS OF DATA, PROFITS, REVENUE, OR GOODWILL, ARISING OUT OF OR RELATED TO YOUR USE OF OR INABILITY TO USE THE SERVICE.
+TO THE MAXIMUM EXTENT PERMITTED BY APPLICABLE LAW, **DTS (Lucent)** SHALL NOT BE LIABLE FOR ANY INDIRECT, INCIDENTAL, SPECIAL, CONSEQUENTIAL, OR PUNITIVE DAMAGES, OR ANY LOSS OF DATA, PROFITS, REVENUE, OR GOODWILL, ARISING OUT OF OR RELATED TO YOUR USE OF OR INABILITY TO USE THE SERVICE.
 
-[LIABILITY CAP CLAUSE — COMPLETE MANUALLY IF REQUIRED BY JURISDICTION (e.g., capped at amounts paid in the preceding 12 months)]
+TO THE MAXIMUM EXTENT PERMITTED BY APPLICABLE LAW, OUR TOTAL AGGREGATE LIABILITY ARISING OUT OF OR RELATED TO THE SERVICE SHALL NOT EXCEED THE AMOUNTS PAID BY YOU TO US FOR THE SERVICE IN THE TWELVE (12) MONTHS PRECEDING THE CLAIM (OR USD $10 IF YOU HAVE NOT PAID ANY AMOUNTS).
 
 ---
 
 ## 11. Governing Law and Disputes
 
-These Terms are governed by the laws of **[JURISDICTION / COUNTRY / STATE — COMPLETE MANUALLY]**, without regard to conflict-of-law principles. Any disputes arising under these Terms shall be resolved in **[VENUE / COURTS — COMPLETE MANUALLY]**, except where mandatory consumer protection laws require otherwise.
+These Terms are governed by the laws of **India**, without regard to conflict-of-law principles. Any disputes arising under these Terms shall be resolved in the **competent courts in Kerala, India**, except where mandatory consumer protection laws require otherwise.
 
 ---
 
@@ -114,7 +114,6 @@ We may update these Terms from time to time. When we do, we will update the "Las
 
 For questions about these Terms, billing, or legal notices:
 
-- **Operator:** [OPERATOR / LEGAL ENTITY NAME — COMPLETE MANUALLY]
-- **Email:** [CONTACT EMAIL — COMPLETE MANUALLY]
-- **Address:** [BUSINESS / MAILING ADDRESS — COMPLETE MANUALLY IF REQUIRED]
+- **Operator:** DTS (Lucent)
+- **Email:** officialdts11@gmail.com
 - **Discord Support Server:** <https://discord.gg/WhNVDTF>

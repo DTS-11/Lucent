@@ -5,6 +5,7 @@ member changes to configured log channels.
 """
 
 import asyncio
+import time
 from collections import defaultdict
 from typing import Any, List, Sequence, Union
 
@@ -106,6 +107,7 @@ class GuildLogs(Cog):
         self._config_cache: dict[
             int, tuple[discord.TextChannel | None, frozenset[str]]
         ] = {}
+        self._config_cache_expires: dict[int, float] = {}
 
     def clear_config_cache(self, guild_id: int | None = None) -> None:
         """Invalidate the cached guild log configuration.
@@ -115,15 +117,18 @@ class GuildLogs(Cog):
         """
         if guild_id is None:
             self._config_cache.clear()
+            self._config_cache_expires.clear()
         else:
             self._config_cache.pop(guild_id, None)
+            self._config_cache_expires.pop(guild_id, None)
 
     async def _guild_log_config(
         self, guild_id: int
     ) -> tuple[discord.TextChannel | None, frozenset[str]]:
         """Return the configured log channel and enabled module names."""
+        now = time.monotonic()
         cached = self._config_cache.get(guild_id)
-        if cached is not None:
+        if cached is not None and self._config_cache_expires.get(guild_id, float("inf")) > now:
             return cached
 
         result: tuple[discord.TextChannel | None, frozenset[str]] = (None, frozenset())
@@ -148,6 +153,7 @@ class GuildLogs(Cog):
                 result = (channel, modules)
 
         self._config_cache[guild_id] = result
+        self._config_cache_expires[guild_id] = time.monotonic() + 30.0
         return result
 
     async def get_logs_channel(self, guild_id: int) -> Union[discord.TextChannel, None]:

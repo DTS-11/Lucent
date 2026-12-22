@@ -665,7 +665,7 @@ class AutoModConfig(Cog):
         for word in (*BANNED_WORDS, *custom_words):
             if not isinstance(word, str) or not word.strip():
                 continue
-            if word in content:
+            if word.strip().lower() in content:
                 await self._delete(msg)
                 await self._send(
                     msg.channel, f"{msg.author.mention} Watch your language."
@@ -830,7 +830,7 @@ class AutoModConfig(Cog):
         for word in words:
             if not isinstance(word, str) or not word.strip():
                 continue
-            if word in name:
+            if word.strip().lower() in name:
                 reason = "AutoMod: Banned word in username"
                 try:
                     await member.kick(reason=reason)

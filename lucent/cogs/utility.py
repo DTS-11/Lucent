@@ -13,8 +13,8 @@ from io import BytesIO
 from typing import Any, Optional, Union
 from zoneinfo import ZoneInfo, available_timezones
 
+import aiohttp
 import discord
-import requests
 from colorthief import ColorThief
 from discord import app_commands, ui
 from discord.ext import commands
@@ -447,16 +447,24 @@ class Utility(Cog, emoji=1268855253768339476):
     ):
         """Shows info about a user or yourself"""
         member = member or ctx.author
-        avatar_url = (
-            member.avatar.url
-            if member.avatar
-            else "https://logos-world.net/wp-content/uploads/2020/12/Discord-Logo.png"
-        )
-        response = requests.get(avatar_url)
-        image = BytesIO(response.content)
-        color_thief = ColorThief(image)
-        dominant_color = color_thief.get_color(quality=1)
-        hex_color = "#{:02x}{:02x}{:02x}".format(*dominant_color)
+        avatar_url = member.display_avatar.url
+        color_int = self.bot.color
+        session = getattr(self.bot, "session", None)
+        if session is not None:
+            try:
+                async with session.get(
+                    avatar_url, timeout=aiohttp.ClientTimeout(total=5)
+                ) as response:
+                    if response.status == 200:
+                        image = BytesIO(await response.read())
+                        dominant_color = ColorThief(image).get_color(quality=1)
+                        color_int = (
+                            (dominant_color[0] << 16)
+                            | (dominant_color[1] << 8)
+                            | dominant_color[2]
+                        )
+            except Exception:
+                pass
 
         user_badges_flags = {
             "hypesquad_bravery": "<:bravery:876078067548835850>",
@@ -527,17 +535,17 @@ class Utility(Cog, emoji=1268855253768339476):
             if badges:
                 fields.append(("Badges", " ".join(badges)))
 
-            await ctx.send(
-                view=normal_view(
-                    title="User Information",
-                    description=description,
-                    color=int(hex_color[1:], 16),
-                    fields=fields,
-                    thumbnail_url=avatar_url,
-                    footer=f"Requested by {ctx.author}",
-                    timestamp=True,
-                )
+        await ctx.send(
+            view=normal_view(
+                title="User Information",
+                description=description,
+                color=color_int,
+                fields=fields,
+                thumbnail_url=avatar_url,
+                footer=f"Requested by {ctx.author}",
+                timestamp=True,
             )
+        )
 
     @commands.hybrid_command(
         name="serverinfo",
@@ -558,8 +566,8 @@ class Utility(Cog, emoji=1268855253768339476):
             all_features = f"{self.bot.yes} " + f"\n{self.bot.yes} ".join(features)
 
             boost_level = (
-                f"{ctx.guild.premium_tier} Level"
-                if {ctx.guild.premium_tier} == 2
+                f"Level {ctx.guild.premium_tier}"
+                if ctx.guild.premium_tier
                 else "No Level"
             )
             boosts = f"<:booster:1268853959863570463> {ctx.guild.premium_subscription_count} Boosts ({boost_level})"

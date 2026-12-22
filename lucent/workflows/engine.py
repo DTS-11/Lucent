@@ -89,6 +89,7 @@ class WorkflowEngine:
             getattr(bot, "can_read_message_content", True)
         )
         self._cache: dict[int, list[dict[str, Any]]] = {}
+        self._cache_expires: dict[int, float] = {}
         self._locks: dict[int, asyncio.Lock] = {}
         self._seen_events: dict[str, float] = {}
         self._active_runs: dict[str, tuple[asyncio.Task[Any], str | None]] = {}
@@ -98,11 +99,13 @@ class WorkflowEngine:
 
         if guild_id is None:
             self._cache.clear()
+            self._cache_expires.clear()
             self._locks.clear()
             self._seen_events.clear()
         else:
             old_ids = {item["id"] for item in self._cache.get(guild_id, [])}
             self._cache.pop(guild_id, None)
+            self._cache_expires.pop(guild_id, None)
             self._locks = {
                 key: value for key, value in self._locks.items() if key not in old_ids
             }
@@ -115,11 +118,13 @@ class WorkflowEngine:
     async def workflows_for(self, guild_id: int) -> list[dict[str, Any]]:
         """Return validated enabled definitions, cached per guild."""
 
+        now = time.monotonic()
         cached = self._cache.get(guild_id)
-        if cached is not None:
+        if cached is not None and self._cache_expires.get(guild_id, 0.0) > now:
             return cached
         definitions = await self.repo.list_enabled(guild_id)
         self._cache[guild_id] = definitions
+        self._cache_expires[guild_id] = now + 30.0
         return definitions
 
     def _workflow_lock(self, workflow_id: int) -> asyncio.Lock:

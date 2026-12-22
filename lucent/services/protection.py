@@ -9,7 +9,10 @@ from __future__ import annotations
 
 import ast
 import json
+import time
 from copy import deepcopy
+
+_CACHE_TTL_SECONDS = 30.0
 from typing import Any, Callable
 
 from core.entitlements import (
@@ -286,13 +289,16 @@ class ProtectionService:
         self.db = pool
         self.entitlements = entitlements
         self._cache: dict[tuple[int, str], dict[str, Any]] = {}
+        self._cache_expires: dict[tuple[int, str], float] = {}
 
     def invalidate(self, guild_id: int | None = None) -> None:
         if guild_id is None:
             self._cache.clear()
+            self._cache_expires.clear()
         else:
             for key in [key for key in self._cache if key[0] == guild_id]:
                 self._cache.pop(key, None)
+                self._cache_expires.pop(key, None)
 
     async def is_configured(self, guild_id: int, section: str) -> bool:
         """Whether the guild has any automation config persisted."""
@@ -323,8 +329,9 @@ class ProtectionService:
         if section not in _SECTION_COLUMNS:
             raise ValueError(f"Unknown protection section: {section}")
         key = (guild_id, section)
+        now = time.monotonic()
         cached = self._cache.get(key)
-        if cached is not None:
+        if cached is not None and self._cache_expires.get(key, 0.0) > now:
             return deepcopy(cached)
 
         config: dict[str, Any] = {}
@@ -339,6 +346,7 @@ class ProtectionService:
 
         normalized = _normalize(section, config)
         self._cache[key] = deepcopy(normalized)
+        self._cache_expires[key] = time.monotonic() + _CACHE_TTL_SECONDS
         return normalized
 
     async def set(
@@ -361,7 +369,9 @@ class ProtectionService:
                 json.dumps(normalized, default=str),
             )
         self.invalidate(guild_id)
-        self._cache[(guild_id, section)] = deepcopy(normalized)
+        key = (guild_id, section)
+        self._cache[key] = deepcopy(normalized)
+        self._cache_expires[key] = time.monotonic() + _CACHE_TTL_SECONDS
         return normalized
 
     async def update(

@@ -68,6 +68,7 @@ def build_variables(
     config = config or {}
     variables: dict[str, str] = {
         "guild": ctx.guild.name,
+        "guild.name": ctx.guild.name,
         "guild.id": str(ctx.guild.id),
         "timezone": str(config.get("timezone") or ctx.timezone or "UTC"),
         "trigger": ctx.trigger_type,
@@ -151,8 +152,11 @@ class ActionRegistry:
         handler = getattr(self, f"_action_{kind}", None)
         if handler is None or kind.startswith("_"):
             return ActionResult(index, kind, "skipped", "unknown action")
+        wf = workflow or {}
+        if wf.get("name") and "workflow.name" not in variables:
+            variables = {**variables, "workflow.name": str(wf["name"])[:120]}
         try:
-            result = handler(action, ctx, variables, workflow or {}, index)
+            result = handler(action, ctx, variables, wf, index)
             if hasattr(result, "__await__"):
                 result = await result
             return (

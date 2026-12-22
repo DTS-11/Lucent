@@ -383,7 +383,8 @@ class TicketSettings(ui.LayoutView):
                 ephemeral=True,
             )
 
-        thread = interaction.guild.get_thread(self.thread_id)
+        thread_id = interaction.channel_id or self.thread_id
+        thread = interaction.guild.get_thread(thread_id)
 
         if thread:
             closed_rows = 0
@@ -392,7 +393,7 @@ class TicketSettings(ui.LayoutView):
                     "UPDATE tickets SET closed_at=NOW(), closed_by=$1, status='closed' "
                     "WHERE thread_id=$2 AND guild_id=$3 AND status='open'",
                     interaction.user.id,
-                    self.thread_id,
+                    thread_id,
                     interaction.guild.id,
                 )
                 closed_rows = _rowcount(status)
@@ -434,7 +435,8 @@ class TicketSettings(ui.LayoutView):
                 ephemeral=True,
             )
 
-        thread = interaction.guild.get_thread(self.thread_id)
+        thread_id = interaction.channel_id or self.thread_id
+        thread = interaction.guild.get_thread(thread_id)
 
         if thread:
             await interaction.response.defer(ephemeral=True)
