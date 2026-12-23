@@ -1,5 +1,5 @@
 <h1 align="center">
-  <img src="./lucent/assets/images/bot-logo.png" width="180" height="180" alt="Lucent logo"><br>
+  <img src="./lucent/assets/images/lucent-ghost-v2-1024.png" width="180" height="180" alt="Lucent logo"><br>
   Lucent
 </h1>
 
