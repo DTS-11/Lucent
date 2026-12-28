@@ -56,7 +56,9 @@ def _fake_member(
     return member
 
 
-def test_service_caches_expire_for_dashboard_sync(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_service_caches_expire_for_dashboard_sync(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     now = [100.0]
     monkeypatch.setattr("services.logs.time.monotonic", lambda: now[0])
     monkeypatch.setattr("services.protection.time.monotonic", lambda: now[0])
@@ -76,7 +78,9 @@ def test_service_caches_expire_for_dashboard_sync(monkeypatch: pytest.MonkeyPatc
     asyncio.run(logs.get(1))
     assert db.fetchrow.await_count == 2
 
-    db.fetchrow = AsyncMock(return_value={"automod": {"enabled": True}, "antialt": {}, "safety": {}})
+    db.fetchrow = AsyncMock(
+        return_value={"automod": {"enabled": True}, "antialt": {}, "safety": {}}
+    )
     prot = ProtectionService(db)
     asyncio.run(prot.automod(1))
     asyncio.run(prot.automod(1))
@@ -119,7 +123,11 @@ def test_workflow_variables_support_guild_name_and_workflow_name() -> None:
     registry = ActionRegistry(SimpleNamespace(db=None, user=SimpleNamespace(id=999)))
     result = asyncio.run(
         registry.execute(
-            {"type": "send_message", "channel_id": 99, "message": "{user.mention} in {guild.name} via {workflow.name}"},
+            {
+                "type": "send_message",
+                "channel_id": 99,
+                "message": "{user.mention} in {guild.name} via {workflow.name}",
+            },
             ctx,
             variables,
             workflow={"name": "Welcome Flow"},
@@ -147,7 +155,9 @@ def test_mod_commands_enforce_hierarchy() -> None:
     higher = _fake_member(20, role_pos=10, name="Admin")
     me = _fake_member(999, role_pos=20, name="Lucent")
 
-    guild = SimpleNamespace(id=1, owner_id=1, me=me, get_member=lambda uid: higher if uid == 20 else None)
+    guild = SimpleNamespace(
+        id=1, owner_id=1, me=me, get_member=lambda uid: higher if uid == 20 else None
+    )
     ctx = SimpleNamespace(guild=guild, author=author, bot=bot, send=AsyncMock())
 
     asyncio.run(cog._kick(ctx, higher, reason="test"))  # type: ignore[arg-type]
@@ -194,7 +204,9 @@ def test_ticket_settings_resolves_interaction_channel_id() -> None:
         thread.edit = AsyncMock()
 
         member = MagicMock(spec=discord.Member)
-        member.guild_permissions = SimpleNamespace(manage_threads=True, manage_channels=False)
+        member.guild_permissions = SimpleNamespace(
+            manage_threads=True, manage_channels=False
+        )
 
         guild = MagicMock(spec=discord.Guild)
         guild.id = 1

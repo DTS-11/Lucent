@@ -128,7 +128,10 @@ class GuildLogs(Cog):
         """Return the configured log channel and enabled module names."""
         now = time.monotonic()
         cached = self._config_cache.get(guild_id)
-        if cached is not None and self._config_cache_expires.get(guild_id, float("inf")) > now:
+        if (
+            cached is not None
+            and self._config_cache_expires.get(guild_id, float("inf")) > now
+        ):
             return cached
 
         result: tuple[discord.TextChannel | None, frozenset[str]] = (None, frozenset())
