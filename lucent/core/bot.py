@@ -309,9 +309,12 @@ class Lucent(commands.Bot):
                 items.append(container)
             view = container_view(*items, timeout=None)
 
+        no_pings = discord.AllowedMentions(
+            everyone=False, roles=False, users=False, replied_user=False
+        )
         webhook = await self.get_logging_webhook(channel)
         if webhook is None or self.user is None:
-            await channel.send(view=view)
+            await channel.send(view=view, allowed_mentions=no_pings)
             return
 
         try:
@@ -319,11 +322,12 @@ class Lucent(commands.Bot):
                 view=view,
                 username=f"{self.user.name} Logging",
                 avatar_url=self.user.display_avatar.url,
+                allowed_mentions=no_pings,
                 wait=False,
             )
         except (discord.Forbidden, discord.HTTPException):
             self.logging_webhooks.pop(channel.id, None)
-            await channel.send(view=view)
+            await channel.send(view=view, allowed_mentions=no_pings)
 
     async def on_command_error(self, ctx: Context, error: CommandError) -> None:
         if isinstance(error, commands.CommandNotFound):

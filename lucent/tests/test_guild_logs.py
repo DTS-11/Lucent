@@ -247,3 +247,38 @@ def test_on_member_remove_kick_then_leave_does_not_deadlock() -> None:
         assert "Member Left" in _container_text(bot.sent_logs[1][1])
 
     asyncio.run(run())
+
+
+def test_send_log_disables_everyone_roles_and_user_pings() -> None:
+    from unittest.mock import AsyncMock
+    from core.bot import Lucent
+
+    async def run() -> None:
+        webhook = SimpleNamespace(send=AsyncMock())
+        channel = SimpleNamespace(id=55, send=AsyncMock())
+        bot = SimpleNamespace(
+            user=SimpleNamespace(
+                name="Lucent",
+                display_avatar=SimpleNamespace(url="https://example.com/bot.png"),
+            ),
+            logging_webhooks={},
+            get_logging_webhook=AsyncMock(return_value=webhook),
+        )
+        view = discord.ui.LayoutView(timeout=None)
+
+        await Lucent.send_log(cast(Any, bot), cast(Any, channel), view=view)
+        webhook_mentions = webhook.send.await_args.kwargs["allowed_mentions"]
+        assert webhook_mentions.everyone is False
+        assert webhook_mentions.roles is False
+        assert webhook_mentions.users is False
+        assert webhook_mentions.replied_user is False
+
+        bot.get_logging_webhook = AsyncMock(return_value=None)
+        await Lucent.send_log(cast(Any, bot), cast(Any, channel), view=view)
+        channel_mentions = channel.send.await_args.kwargs["allowed_mentions"]
+        assert channel_mentions.everyone is False
+        assert channel_mentions.roles is False
+        assert channel_mentions.users is False
+        assert channel_mentions.replied_user is False
+
+    asyncio.run(run())
