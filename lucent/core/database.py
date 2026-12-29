@@ -10,11 +10,14 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import random
 import re
+import time
 import uuid
 from collections.abc import Awaitable, Callable
 from pathlib import Path
 from typing import Any
+from urllib.parse import urlparse
 
 import asyncpg
 
@@ -23,6 +26,9 @@ from utils.config import PG_URL
 _MIGRATION_FILE = re.compile(r"^(\d{4})_([a-z0-9_]+)\.sql$")
 _MIGRATIONS_DIR = Path(__file__).resolve().parent.parent / "migrations"
 logger = logging.getLogger("bot.database")
+
+_DB_LOG_LAST_EMITTED: dict[tuple[str, str], float] = {}
+_DEFAULT_LOG_COOLDOWN_SECONDS = 60.0
 
 TRANSIENT_DB_ERRORS: tuple[type[BaseException], ...] = (
     asyncpg.PostgresConnectionError,
@@ -33,6 +39,37 @@ TRANSIENT_DB_ERRORS: tuple[type[BaseException], ...] = (
 )
 
 
+def _uses_transaction_pooler(dsn: str) -> bool:
+    """Return True when the DSN points at a PgBouncer/Supavisor transaction pooler."""
+    parsed = urlparse(dsn)
+    host = (parsed.hostname or "").lower()
+    query = (parsed.query or "").lower()
+    return (
+        "-pooler." in host
+        or ".pooler." in host
+        or parsed.port in (6432, 6543)
+        or "pgbouncer=true" in query
+    )
+
+
+def log_db_error(
+    log: logging.Logger,
+    label: str,
+    exc: BaseException,
+    *,
+    cooldown: float = _DEFAULT_LOG_COOLDOWN_SECONDS,
+) -> None:
+    """Log one rate-limited warning with repr(exc) and exc_info when the DB is down."""
+    key = (log.name, label)
+    now = time.monotonic()
+    last = _DB_LOG_LAST_EMITTED.get(key)
+    if last is None or (now - last) >= cooldown:
+        _DB_LOG_LAST_EMITTED[key] = now
+        log.warning("%s: %r", label, exc, exc_info=exc)
+    else:
+        log.debug("%s (suppressed): %r", label, exc)
+
+
 async def run_with_db_retry(
     operation: Callable[[], Awaitable[Any]],
     *,
@@ -41,52 +78,125 @@ async def run_with_db_retry(
     label: str,
     attempts: int = 3,
     base_delay: float = 0.5,
+    idempotent: bool = True,
+    default: Any = None,
+    cooldown: float = _DEFAULT_LOG_COOLDOWN_SECONDS,
 ) -> Any:
-    """Run an async DB operation, expiring stale pool connections and retrying transient errors."""
+    """Run an async DB operation, expiring stale pool connections and retrying transient errors.
 
-    for attempt in range(attempts):
+    Non-idempotent writes (``idempotent=False``) are never retried after a
+    connection drop because the server may have already committed the write.
+    """
+    max_attempts = max(1, attempts) if idempotent else 1
+
+    for attempt in range(max_attempts):
         try:
             return await operation()
         except TRANSIENT_DB_ERRORS as exc:
-            if attempt + 1 < attempts:
-                log.warning(
-                    "Transient DB error in %s (attempt %s/%s); retrying: %s",
-                    label,
-                    attempt + 1,
-                    attempts,
-                    exc,
+            # Force the pool to drop any other half-open idle sockets before retrying.
+            expire = getattr(pool, "expire_connections", None)
+            if callable(expire):
+                try:
+                    await expire()
+                except Exception:
+                    pass
+
+            if attempt + 1 < max_attempts:
+                delay = base_delay * (2**attempt) + random.uniform(
+                    0.0, base_delay * 0.5
                 )
-                # Force the pool to drop any other half-open idle sockets before retrying.
-                expire = getattr(pool, "expire_connections", None)
-                if callable(expire):
-                    try:
-                        await expire()
-                    except Exception:
-                        pass
-                await asyncio.sleep(base_delay * (2**attempt))
+                log_db_error(
+                    log,
+                    f"Transient DB error in {label} (attempt {attempt + 1}/{max_attempts}); retrying",
+                    exc,
+                    cooldown=cooldown,
+                )
+                await asyncio.sleep(delay)
                 continue
-            log.exception("%s failed after retry", label)
-            return None
-        except Exception:
-            log.exception("%s failed", label)
-            return None
+
+            suffix = (
+                "failed after retry"
+                if idempotent
+                else "failed (non-idempotent, not retried)"
+            )
+            log_db_error(log, f"{label} {suffix}", exc, cooldown=cooldown)
+            return default
+        except Exception as exc:
+            log.exception("%s failed: %r", label, exc)
+            return default
 
 
 async def create_db_pool() -> asyncpg.Pool:
-    """Create the application connection pool."""
+    """Create the application connection pool tuned for mobile networks and poolers."""
 
     if not PG_URL:
         raise RuntimeError("PG_URL is not configured.")
 
-    return await asyncpg.create_pool(
-        PG_URL,
-        init_size=1,
-        min_size=0,
-        max_size=10,
-        max_inactive_connection_lifetime=60,
-        command_timeout=30,
-        server_settings={"application_name": "lucent"},
-    )
+    pool_kwargs: dict[str, Any] = {
+        "min_size": 0,
+        "max_size": 5,
+        "timeout": 10.0,
+        "command_timeout": 20.0,
+        "max_inactive_connection_lifetime": 45.0,
+        "server_settings": {"application_name": "lucent"},
+    }
+    if _uses_transaction_pooler(PG_URL):
+        pool_kwargs["statement_cache_size"] = 0
+
+    parsed = urlparse(PG_URL)
+    host = (parsed.hostname or "").lower()
+    if "sslmode=" not in (parsed.query or "").lower() and host not in {
+        "localhost",
+        "127.0.0.1",
+        "::1",
+    }:
+        pool_kwargs["ssl"] = "require"
+
+    return await asyncpg.create_pool(PG_URL, **pool_kwargs)
+
+
+async def connect_db_with_retry(
+    *,
+    attempts: int = 4,
+    base_delay: float = 1.0,
+    max_delay: float = 15.0,
+) -> asyncpg.Pool | None:
+    """Create the DB pool and run migrations, retrying transient failures at startup.
+
+    Returns ``None`` if the database remains unreachable after ``attempts`` so
+    the bot can start in degraded mode and keep retrying in the background.
+    """
+    for attempt in range(max(1, attempts)):
+        pool: asyncpg.Pool | None = None
+        try:
+            pool = await create_db_pool()
+            await run_migrations(pool)
+            return pool
+        except TRANSIENT_DB_ERRORS as exc:
+            if pool is not None:
+                try:
+                    await pool.close()
+                except Exception:
+                    pass
+            if attempt + 1 < attempts:
+                delay = min(max_delay, base_delay * (2**attempt)) + random.uniform(
+                    0.0, base_delay * 0.5
+                )
+                logger.warning(
+                    "Database unavailable at startup (attempt %s/%s); retrying in %.1fs: %r",
+                    attempt + 1,
+                    attempts,
+                    delay,
+                    exc,
+                )
+                await asyncio.sleep(delay)
+                continue
+            log_db_error(
+                logger,
+                "Database unavailable at startup; continuing in degraded mode",
+                exc,
+            )
+            return None
 
 
 def _migration_files() -> list[tuple[int, str, Path]]:

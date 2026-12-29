@@ -100,7 +100,9 @@ def test_scheduler_tick_expires_pool_and_retries_with_backoff(
     asyncio.run(SchedulerService._due_loop.coro(service))
     assert calls == 3
     assert expired == 2
-    assert delays == [0.5, 1.0]
+    assert len(delays) == 2
+    assert 0.5 <= delays[0] <= 0.75
+    assert 1.0 <= delays[1] <= 1.25
 
 
 def test_scheduler_tick_does_not_retry_non_transient_error() -> None:

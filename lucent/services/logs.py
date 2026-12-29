@@ -6,7 +6,11 @@ import time
 from copy import deepcopy
 from typing import Any
 
+from core.database import run_with_db_retry
+
 _CACHE_TTL_SECONDS = 30.0
+_ERROR_CACHE_TTL_SECONDS = 30.0
+_DB_ERROR = object()
 
 LOG_MODULES = (
     "all",
@@ -51,11 +55,27 @@ class LogService:
             "log_modules": ["all"],
         }
         if self.db is not None:
-            row = await self.db.fetchrow(
-                "SELECT guild_id, log_channel_id, log_modules FROM guild_config "
-                "WHERE guild_id=$1",
-                guild_id,
+            row = await run_with_db_retry(
+                lambda: self.db.fetchrow(
+                    "SELECT guild_id, log_channel_id, log_modules FROM guild_config "
+                    "WHERE guild_id=$1",
+                    guild_id,
+                ),
+                pool=self.db,
+                label=f"LogService.get (guild {guild_id})",
+                default=_DB_ERROR,
             )
+            if row is _DB_ERROR:
+                fallback = (
+                    deepcopy(self._cache[guild_id])
+                    if guild_id in self._cache
+                    else config
+                )
+                self._cache[guild_id] = deepcopy(fallback)
+                self._cache_expires[guild_id] = (
+                    time.monotonic() + _ERROR_CACHE_TTL_SECONDS
+                )
+                return fallback
             if row is not None:
                 config["log_channel_id"] = row["log_channel_id"]
                 config["log_modules"] = list(row["log_modules"] or ["all"])

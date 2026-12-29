@@ -75,9 +75,13 @@ class SchedulerService:
 
     @tasks.loop(seconds=15)
     async def _due_loop(self) -> None:
+        pool = self.db or getattr(self.bot, "db", None)
+        if pool is not None and self.db is None:
+            self.db = pool
+            self.moderation.db = pool
         await run_with_db_retry(
             self.process_due,
-            pool=self.db,
+            pool=pool,
             log=logger,
             label="Scheduler tick",
         )

@@ -16,6 +16,11 @@ from dataclasses import dataclass
 from enum import Enum, IntEnum
 from typing import Any
 
+from core.database import run_with_db_retry
+
+_DB_ERROR = object()
+_ERROR_CACHE_TTL = datetime.timedelta(seconds=30)
+
 
 class Tier(IntEnum):
     """Subscription tiers supported by the Discord engine."""
@@ -386,7 +391,21 @@ class EntitlementService:
         if cached is not None and expires is not None and expires > now:
             return cached
 
-        tier = await self.fetch_tier(guild_id)
+        if self.pool is None:
+            return Tier.FREE
+
+        tier = await run_with_db_retry(
+            lambda: self.fetch_tier(guild_id),
+            pool=self.pool,
+            label=f"Entitlement tier lookup (guild {guild_id})",
+            default=_DB_ERROR,
+        )
+        if tier is _DB_ERROR:
+            fallback = cached if cached is not None else Tier.FREE
+            self._tier_cache[guild_id] = fallback
+            self._tier_cache_expires[guild_id] = now + _ERROR_CACHE_TTL
+            return fallback
+
         self._tier_cache[guild_id] = tier
         self._tier_cache_expires[guild_id] = now + TIER_CACHE_TTL
         return tier

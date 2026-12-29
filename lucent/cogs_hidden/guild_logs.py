@@ -15,6 +15,7 @@ from humanfriendly import format_timespan
 
 from core.bot import Lucent
 from core.cog import Cog
+from core.database import run_with_db_retry
 from core.entitlements import Feature, Tier, minimum_tier
 from utils.container import (
     green_container,
@@ -25,6 +26,9 @@ from utils.container import (
 from utils.formats import format_date
 
 _FALLBACK_GUILD_ICON = "https://cdn.discordapp.com/embed/avatars/1.png"
+_CONFIG_CACHE_TTL_SECONDS = 300.0
+_CONFIG_ERROR_CACHE_TTL_SECONDS = 30.0
+_DB_ERROR = object()
 
 
 def _truncate(text: str, limit: int = 1024) -> str:
@@ -136,10 +140,22 @@ class GuildLogs(Cog):
 
         result: tuple[discord.TextChannel | None, frozenset[str]] = (None, frozenset())
         if self.bot.db is not None:
-            row = await self.bot.db.fetchrow(
-                "SELECT log_channel_id, log_modules FROM guild_config WHERE guild_id=$1",
-                guild_id,
+            row = await run_with_db_retry(
+                lambda: self.bot.db.fetchrow(
+                    "SELECT log_channel_id, log_modules FROM guild_config WHERE guild_id=$1",
+                    guild_id,
+                ),
+                pool=self.bot.db,
+                label=f"Guild log config lookup (guild {guild_id})",
+                default=_DB_ERROR,
             )
+            if row is _DB_ERROR:
+                fallback = cached if cached is not None else result
+                self._config_cache[guild_id] = fallback
+                self._config_cache_expires[guild_id] = (
+                    time.monotonic() + _CONFIG_ERROR_CACHE_TTL_SECONDS
+                )
+                return fallback
             if row and row["log_channel_id"] is not None:
                 guild = self.bot.get_guild(guild_id)
                 channel = guild.get_channel(row["log_channel_id"]) if guild else None
@@ -156,7 +172,9 @@ class GuildLogs(Cog):
                 result = (channel, modules)
 
         self._config_cache[guild_id] = result
-        self._config_cache_expires[guild_id] = time.monotonic() + 30.0
+        self._config_cache_expires[guild_id] = (
+            time.monotonic() + _CONFIG_CACHE_TTL_SECONDS
+        )
         return result
 
     async def get_logs_channel(self, guild_id: int) -> Union[discord.TextChannel, None]:

@@ -7,8 +7,10 @@ entitlements live in dedicated modules.
 
 from __future__ import annotations
 
+import asyncio
 import datetime
 import os
+import random
 from typing import Any
 
 import aiohttp
@@ -16,7 +18,13 @@ import discord
 from discord.ext import commands
 from discord.ext.commands import CommandError, Context
 
-from core.database import create_db_pool, run_migrations
+from core.database import (
+    TRANSIENT_DB_ERRORS,
+    connect_db_with_retry,
+    create_db_pool,
+    log_db_error,
+    run_migrations,
+)
 from core.entitlements import EntitlementService, Tier
 from core.logging import get_logger
 from core.startup import print_startup_summary
@@ -113,6 +121,7 @@ class Lucent(commands.Bot):
         self._extensions_total = 0
         self._extensions_failed = 0
         self._startup_summary_shown = False
+        self._db_reconnect_task: asyncio.Task[Any] | None = None
         self.tree.on_error = self.on_app_command_error
 
     async def sync_commands(self) -> bool:
@@ -212,12 +221,84 @@ class Lucent(commands.Bot):
         except discord.HTTPException:
             pass
 
+    def _attach_db(self, pool: Any) -> None:
+        """Attach a newly connected DB pool to the bot and existing services/cogs."""
+        self.db = pool
+        if getattr(self, "entitlements", None) is not None:
+            self.entitlements.pool = pool
+
+        for attr in (
+            "_lucent_moderation",
+            "_lucent_logs",
+            "_lucent_tickets",
+            "_lucent_scheduler",
+        ):
+            service = getattr(self, attr, None)
+            if service is not None:
+                service.db = pool
+                moderation = getattr(service, "moderation", None)
+                if moderation is not None:
+                    moderation.db = pool
+
+        protection = getattr(self, "_lucent_protection", None)
+        if protection is not None:
+            protection.db = pool
+            protection.entitlements = self.entitlements
+
+        workflow_runner = self.get_cog("WorkflowRunner")
+        if workflow_runner is not None:
+            repo = getattr(workflow_runner, "repo", None)
+            if repo is not None:
+                repo.pool = pool
+            engine = getattr(workflow_runner, "engine", None)
+            if engine is not None and getattr(engine, "repo", None) is not None:
+                engine.repo.pool = pool
+
+    async def _reconnect_db_loop(self) -> None:
+        """Retry DB connection in the background when startup entered degraded mode."""
+        delay = 5.0
+        while not self.is_closed() and self.db is None:
+            await asyncio.sleep(delay + random.uniform(0.0, 2.0))
+            if self.is_closed() or self.db is not None:
+                return
+            pool: Any = None
+            try:
+                pool = await create_db_pool()
+                await run_migrations(pool)
+            except TRANSIENT_DB_ERRORS as exc:
+                if pool is not None:
+                    try:
+                        await pool.close()
+                    except Exception:
+                        pass
+                log_db_error(
+                    logger,
+                    "Background DB reconnect failed; will retry",
+                    exc,
+                )
+                delay = min(60.0, delay * 1.5)
+                continue
+            except asyncio.CancelledError:
+                raise
+            except Exception as exc:
+                if pool is not None:
+                    try:
+                        await pool.close()
+                    except Exception:
+                        pass
+                logger.exception("Unexpected error during DB reconnect: %r", exc)
+                delay = min(60.0, delay * 1.5)
+                continue
+
+            self._attach_db(pool)
+            logger.info("Database connection restored; resuming normal DB operations")
+            return
+
     async def setup_hook(self) -> None:
         if not hasattr(self, "uptime"):
             self.uptime = datetime.datetime.now(datetime.timezone.utc)
 
-        self.db = await create_db_pool()
-        await run_migrations(self.db)
+        self.db = await connect_db_with_retry()
         self.entitlements = EntitlementService(self.db)  # pyright: ignore[reportIncompatibleMethodOverride]
 
         self.session = aiohttp.ClientSession()
@@ -248,10 +329,16 @@ class Lucent(commands.Bot):
         )
         if fail:
             logger.warning("Startup completed with %s failed extension(s)", fail)
+        if self.db is None and (
+            self._db_reconnect_task is None or self._db_reconnect_task.done()
+        ):
+            self._db_reconnect_task = asyncio.create_task(self._reconnect_db_loop())
 
     async def close(self) -> None:
         """Unload cogs/loops first, then close HTTP and database pools."""
 
+        if self._db_reconnect_task is not None and not self._db_reconnect_task.done():
+            self._db_reconnect_task.cancel()
         self.logging_webhooks.clear()
         await super().close()
         if getattr(self, "session", None) is not None and not self.session.closed:

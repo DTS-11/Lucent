@@ -13,8 +13,11 @@ import time
 from copy import deepcopy
 
 _CACHE_TTL_SECONDS = 30.0
+_ERROR_CACHE_TTL_SECONDS = 30.0
+_DB_ERROR = object()
 from typing import Any, Callable
 
+from core.database import run_with_db_retry
 from core.entitlements import (
     EntitlementService,
     Feature,
@@ -336,11 +339,25 @@ class ProtectionService:
 
         config: dict[str, Any] = {}
         if self.db is not None:
-            row = await self.db.fetchrow(
-                "SELECT automod, antialt, safety FROM automation_config "
-                "WHERE guild_id=$1",
-                guild_id,
+            row = await run_with_db_retry(
+                lambda: self.db.fetchrow(
+                    "SELECT automod, antialt, safety FROM automation_config "
+                    "WHERE guild_id=$1",
+                    guild_id,
+                ),
+                pool=self.db,
+                label=f"ProtectionService.get (guild {guild_id}, {section})",
+                default=_DB_ERROR,
             )
+            if row is _DB_ERROR:
+                fallback = (
+                    deepcopy(cached)
+                    if cached is not None
+                    else _normalize(section, config)
+                )
+                self._cache[key] = deepcopy(fallback)
+                self._cache_expires[key] = time.monotonic() + _ERROR_CACHE_TTL_SECONDS
+                return fallback
             if row is not None:
                 config = _parse_jsonb(row[section])
 

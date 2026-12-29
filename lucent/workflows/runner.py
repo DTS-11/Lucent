@@ -259,16 +259,19 @@ class WorkflowRunner(Cog):
 
     @tasks.loop(hours=24)
     async def _workflow_history_cleanup(self) -> None:
-        try:
-            removed = await self.repo.cleanup_history(WORKFLOW_HISTORY_RETENTION_DAYS)
-            if removed:
-                logger.info(
-                    "Pruned %s workflow execution records older than %s days",
-                    removed,
-                    WORKFLOW_HISTORY_RETENTION_DAYS,
-                )
-        except Exception:
-            logger.exception("Workflow history retention cleanup failed")
+        removed = await run_with_db_retry(
+            lambda: self.repo.cleanup_history(WORKFLOW_HISTORY_RETENTION_DAYS),
+            pool=getattr(self.bot, "db", None),
+            log=logger,
+            label="Workflow history retention cleanup",
+            default=0,
+        )
+        if removed:
+            logger.info(
+                "Pruned %s workflow execution records older than %s days",
+                removed,
+                WORKFLOW_HISTORY_RETENTION_DAYS,
+            )
 
     @_workflow_history_cleanup.before_loop
     async def _before_history_cleanup(self) -> None:

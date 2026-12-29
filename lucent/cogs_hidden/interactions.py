@@ -13,6 +13,7 @@ from discord.ext import tasks
 
 from core.bot import Lucent
 from core.cog import Cog
+from core.database import TRANSIENT_DB_ERRORS, log_db_error, run_with_db_retry
 from utils.ui import (
     RoleMenuView,
     TicketSettings,
@@ -33,20 +34,36 @@ class RoleMenuEvents(Cog):
 
     async def cog_load(self) -> None:
         self._last_sync_at = datetime.datetime.now(datetime.timezone.utc)
-        if not self.bot.db:
-            return
-        rows = await self.bot.db.fetch(
-            "SELECT * FROM role_menus WHERE enabled=TRUE AND message_id IS NOT NULL"
-        )
-        for row in rows:
-            menu = dict(row)
-            items = await _fetch_items(self.bot, menu["id"])
-            guild = self.bot.get_guild(menu["guild_id"])
-            try:
-                view = RoleMenuView(menu, items, guild)
-                self.bot.add_view(view, message_id=menu["message_id"])
-            except Exception as e:
-                logger.warning("Failed to register role menu %s: %s", menu["id"], e)
+        if self.bot.db:
+            rows = await run_with_db_retry(
+                lambda: self.bot.db.fetch(
+                    "SELECT * FROM role_menus WHERE enabled=TRUE AND message_id IS NOT NULL"
+                ),
+                pool=self.bot.db,
+                log=logger,
+                label="Role menu startup registration",
+                default=[],
+            )
+            for row in rows:
+                menu = dict(row)
+                items = await run_with_db_retry(
+                    lambda m_id=menu["id"]: _fetch_items(self.bot, m_id),
+                    pool=self.bot.db,
+                    log=logger,
+                    label=f"Role menu items lookup ({menu['id']})",
+                    default=[],
+                )
+                guild = self.bot.get_guild(menu["guild_id"])
+                try:
+                    view = RoleMenuView(menu, items, guild)
+                    self.bot.add_view(view, message_id=menu["message_id"])
+                except Exception as e:
+                    logger.warning(
+                        "Failed to register role menu %s: %r",
+                        menu["id"],
+                        e,
+                        exc_info=e,
+                    )
         if not self._sync_updated_menus.is_running():
             self._sync_updated_menus.start()
 
@@ -62,12 +79,20 @@ class RoleMenuEvents(Cog):
             self._last_sync_at = datetime.datetime.now(datetime.timezone.utc)
             return 0
 
-        rows = await self.bot.db.fetch(
-            "SELECT id, guild_id, updated_at FROM role_menus "
-            "WHERE message_id IS NOT NULL AND updated_at > $1 "
-            "ORDER BY updated_at ASC",
-            self._last_sync_at,
+        rows = await run_with_db_retry(
+            lambda: self.bot.db.fetch(
+                "SELECT id, guild_id, updated_at FROM role_menus "
+                "WHERE message_id IS NOT NULL AND updated_at > $1 "
+                "ORDER BY updated_at ASC",
+                self._last_sync_at,
+            ),
+            pool=self.bot.db,
+            log=logger,
+            label="Role menu sync loop query",
+            default=None,
         )
+        if not rows:
+            return 0
         refreshed = 0
         for row in rows:
             try:
@@ -75,7 +100,10 @@ class RoleMenuEvents(Cog):
                 refreshed += 1
             except Exception as exc:
                 logger.warning(
-                    "Failed to auto-refresh role menu %s: %s", row["id"], exc
+                    "Failed to auto-refresh role menu %s: %r",
+                    row["id"],
+                    exc,
+                    exc_info=exc,
                 )
             if row["updated_at"] > self._last_sync_at:
                 self._last_sync_at = row["updated_at"]
@@ -85,8 +113,10 @@ class RoleMenuEvents(Cog):
     async def _sync_updated_menus(self) -> None:
         try:
             await self.sync_updated_menus_once()
+        except TRANSIENT_DB_ERRORS as exc:
+            log_db_error(logger, "Role menu sync loop error", exc)
         except Exception as exc:
-            logger.warning("Role menu sync loop error: %s", exc)
+            logger.warning("Role menu sync loop error: %r", exc, exc_info=exc)
 
     @_sync_updated_menus.before_loop
     async def _before_sync_updated_menus(self) -> None:
@@ -105,9 +135,15 @@ class TicketInteractions(Cog):
             return
 
         try:
-            panels = await self.bot.db.fetch(
-                "SELECT message_id, button_label, button_emoji FROM ticket_panels "
-                "WHERE enabled=TRUE AND message_id IS NOT NULL"
+            panels = await run_with_db_retry(
+                lambda: self.bot.db.fetch(
+                    "SELECT message_id, button_label, button_emoji FROM ticket_panels "
+                    "WHERE enabled=TRUE AND message_id IS NOT NULL"
+                ),
+                pool=self.bot.db,
+                log=logger,
+                label="Ticket panel startup registration",
+                default=[],
             )
             for panel in panels:
                 view = TicketView(
@@ -121,7 +157,11 @@ class TicketInteractions(Cog):
             # so a single persistent registration handles all open ticket threads.
             self.bot.add_view(TicketSettings(0, self.bot))
         except Exception as exc:
-            logger.warning("Failed to restore ticket views: %s", exc)
+            logger.warning(
+                "Failed to restore ticket views: %r",
+                exc,
+                exc_info=exc,
+            )
 
 
 async def setup(bot: Lucent) -> None:
