@@ -16,6 +16,7 @@ from discord.ext.commands import Context
 from core.bot import Lucent
 from core.cog import Cog
 from utils.container import (
+    build_render_vars,
     container_from_data,
     container_view,
     green_view,
@@ -63,7 +64,7 @@ class Templates(Cog, emoji=1497265635183431770):
                         f'`@Lucent template create "My Template" {{"title":"Hello","description":"World","color":5793266}}`\n\n'
                         f"**Supported fields:** `title` `description` `color` (int or `#hex`) "
                         f"`url` `footer` `author` `image` `thumbnail` `fields`\n\n"
-                        f"**Template variables:** `{{user}}` `{{user.mention}}` `{{user.name}}` `{{user.id}}` `{{guild}}`\n\n"
+                        f"**Template variables:** `{{user}}` `{{user.mention}}` `{{user.name}}` `{{user.id}}` `{{server.name}}` `{{server.id}}` `{{guild}}` `{{guild.name}}` `{{guild.id}}` `{{channel.name}}` `{{channel.mention}}`\n\n"
                         f"**Link to a module:**\n"
                         f"`@Lucent template link rolemenu <menu_id> <template_id>`\n"
                         f"`@Lucent template link ticket <panel_id> <template_id>`"
@@ -232,14 +233,9 @@ class Templates(Cog, emoji=1497265635183431770):
                 )
             )
 
-        preview_vars = {
-            "user": str(ctx.author),
-            "user.mention": ctx.author.mention,
-            "user.name": ctx.author.name,
-            "user.id": str(ctx.author.id),
-            "guild": ctx.guild.name,
-            "guild.id": str(ctx.guild.id),
-        }
+        preview_vars = build_render_vars(
+            guild=ctx.guild, user=ctx.author, channel=ctx.channel
+        )
         try:
             container = container_from_data(dict(row["data"]), render_vars=preview_vars)
         except Exception as e:

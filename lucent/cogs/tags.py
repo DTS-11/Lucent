@@ -17,12 +17,14 @@ from core.cog import Cog
 from core.entitlements import Limit, Tier, limit_for_tier, quota_message
 from utils.config import UPGRADE_URL
 from utils.container import (
+    build_render_vars,
     container_view,
     green_view,
     make_container,
     normal_view,
     orange_view,
     red_view,
+    sub_vars,
 )
 from utils.ui import Paginator
 
@@ -82,7 +84,11 @@ class Tags(Cog, emoji=1268850578415681546):
                 )
                 return
 
-            content = data["content"]
+            raw_content = data["content"]
+            render_vars = build_render_vars(
+                guild=ctx.guild, user=ctx.author, channel=ctx.channel
+            )
+            content = sub_vars(raw_content, render_vars) or ""
 
             if full_info:
                 creator = self.bot.get_user(data["creator"])

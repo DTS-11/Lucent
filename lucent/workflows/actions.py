@@ -70,6 +70,8 @@ def build_variables(
         "guild": ctx.guild.name,
         "guild.name": ctx.guild.name,
         "guild.id": str(ctx.guild.id),
+        "server.name": ctx.guild.name,
+        "server.id": str(ctx.guild.id),
         "timezone": str(config.get("timezone") or ctx.timezone or "UTC"),
         "trigger": ctx.trigger_type,
     }
@@ -84,10 +86,16 @@ def build_variables(
             }
         )
     if ctx.channel is not None:
-        variables["channel"] = getattr(ctx.channel, "mention", str(ctx.channel))
+        channel_mention = getattr(ctx.channel, "mention", str(ctx.channel))
+        channel_name = getattr(ctx.channel, "name", str(ctx.channel))
+        variables["channel"] = channel_mention
+        variables["channel.mention"] = channel_mention
+        variables["channel.name"] = channel_name
         variables["channel.id"] = str(getattr(ctx.channel, "id", ""))
     if ctx.message is not None:
-        variables["content"] = str(ctx.message.content or "")[:_MAX_RENDER]
+        msg_content = str(ctx.message.content or "")[:_MAX_RENDER]
+        variables["content"] = msg_content
+        variables["message.content"] = msg_content
         variables["message_url"] = ctx.message.jump_url
     if ctx.emoji is not None:
         variables["emoji"] = str(ctx.emoji)

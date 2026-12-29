@@ -20,12 +20,56 @@ ORANGE_COLOR = 0xFAA61A
 GOLD_COLOR = 0xFFD700
 
 
-def _sub_vars(text: Optional[str], render_vars: dict[str, str]) -> Optional[str]:
+def sub_vars(text: Optional[str], render_vars: dict[str, str]) -> Optional[str]:
     if not text or not render_vars:
         return text
     for k, v in render_vars.items():
         text = text.replace(f"{{{k}}}", v)
     return text
+
+
+_sub_vars = sub_vars
+
+
+def build_render_vars(
+    *,
+    guild: Optional[discord.Guild] = None,
+    user: Optional[discord.abc.User] = None,
+    channel: Optional[Any] = None,
+) -> dict[str, str]:
+    """Build standard template variables for tags, embed templates, tickets, and role menus."""
+    rv: dict[str, str] = {}
+    if guild is not None:
+        rv.update(
+            {
+                "guild": guild.name,
+                "guild.name": guild.name,
+                "guild.id": str(guild.id),
+                "server.name": guild.name,
+                "server.id": str(guild.id),
+            }
+        )
+    if user is not None:
+        rv.update(
+            {
+                "user": str(user),
+                "user.mention": user.mention,
+                "user.name": user.name,
+                "user.id": str(user.id),
+            }
+        )
+    if channel is not None:
+        mention = getattr(channel, "mention", str(channel))
+        name = getattr(channel, "name", str(channel))
+        rv.update(
+            {
+                "channel": mention,
+                "channel.mention": mention,
+                "channel.name": name,
+                "channel.id": str(getattr(channel, "id", "")),
+            }
+        )
+    return rv
 
 
 def _chunk_text(parts: Sequence[str], limit: int = 3800) -> list[str]:

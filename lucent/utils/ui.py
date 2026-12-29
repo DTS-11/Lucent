@@ -4,7 +4,7 @@ Contains persistent and ephemeral views for pagination, confirmations, tickets,
 and role menus, along with their database-backed helpers.
 """
 
-from typing import List, Optional, Union
+from typing import Any, List, Optional, Union
 
 import chat_exporter
 import discord
@@ -17,12 +17,14 @@ from core.entitlements import Feature
 from utils.config import UPGRADE_URL
 from utils.container import (
     BRAND_COLOR,
+    build_render_vars,
     container_view,
     golden_view,
     green_view,
     make_container,
     red_view,
     resolve_template_container,
+    sub_vars,
 )
 
 
@@ -280,14 +282,7 @@ class TicketView(ui.LayoutView):
             if panel and panel["support_role_id"]:
                 support_role = interaction.guild.get_role(panel["support_role_id"])
 
-            tvars = {
-                "user": str(interaction.user),
-                "user.mention": interaction.user.mention,
-                "user.name": interaction.user.name,
-                "user.id": str(interaction.user.id),
-                "guild": interaction.guild.name,
-                "guild.id": str(interaction.guild.id),
-            }
+            tvars = build_render_vars(guild=interaction.guild, user=interaction.user)
             fallback_container = make_container(
                 title="Ticket Opened",
                 description=(
@@ -612,10 +607,15 @@ async def _fetch_items(
 
 
 def build_container(
-    menu: dict, items: list[dict], guild: Optional[discord.Guild]
+    menu: dict,
+    items: list[dict],
+    guild: Optional[discord.Guild],
+    *,
+    render_vars: Optional[dict[str, str]] = None,
 ) -> ui.Container:
-    title = menu.get("title") or menu["name"]
-    description = menu.get("description")
+    rv = render_vars or build_render_vars(guild=guild)
+    title = sub_vars(menu.get("title") or menu["name"], rv)
+    description = sub_vars(menu.get("description"), rv)
     if not description:
         bullets = []
         for item in items:
@@ -631,10 +631,15 @@ async def _build_container_with_template(
     menu: dict,
     items: list[dict],
     guild: Optional[discord.Guild],
+    *,
+    channel: Optional[Any] = None,
 ) -> ui.Container:
     """Build the menu container, falling back to the inline title/description if no template."""
-    fallback = build_container(menu, items, guild)
-    return await resolve_template_container(bot.db, menu.get("template_id"), fallback)
+    rv = build_render_vars(guild=guild, channel=channel)
+    fallback = build_container(menu, items, guild, render_vars=rv)
+    return await resolve_template_container(
+        bot.db, menu.get("template_id"), fallback, **rv
+    )
 
 
 async def publish_menu(
@@ -646,7 +651,9 @@ async def publish_menu(
     """Post a new menu message and persist its IDs. Returns the sent message."""
 
     guild = getattr(channel, "guild", None)
-    container = await _build_container_with_template(bot, menu, items, guild)
+    container = await _build_container_with_template(
+        bot, menu, items, guild, channel=channel
+    )
     view = RoleMenuView(menu, items, guild, container=container)
     message = await channel.send(view=view)
     if bot.db:
@@ -677,7 +684,9 @@ async def refresh_menu(
         return False
 
     items = await _fetch_items(bot, menu_id, menu["guild_id"])
-    container = await _build_container_with_template(bot, menu, items, guild)
+    container = await _build_container_with_template(
+        bot, menu, items, guild, channel=channel
+    )
     view = RoleMenuView(menu, items, guild, container=container)
     try:
         message = await channel.fetch_message(menu["message_id"])
