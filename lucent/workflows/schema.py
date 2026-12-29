@@ -78,6 +78,7 @@ ACTION_TYPES = (
     "remove_role",
     "send_embed",
     "send_message",
+    "send_message_embed",
     "send_dm",
     "timeout_member",
     "open_ticket",
@@ -771,6 +772,19 @@ def _validate_action(raw: Any, index: int) -> dict[str, Any]:
             set(),
         ),
         "send_message": ({"channel_id", "message"}, {"message"}),
+        "send_message_embed": (
+            {
+                "channel_id",
+                "message",
+                "title",
+                "description",
+                "color",
+                "content",
+                "from_message",
+                "dedupe",
+            },
+            {"message"},
+        ),
         "send_dm": ({"message"}, {"message"}),
         "timeout_member": ({"minutes"}, {"minutes"}),
         "open_ticket": ({"channel_id", "panel_name", "support_role_id"}, set()),
@@ -802,9 +816,13 @@ def _validate_action(raw: Any, index: int) -> dict[str, Any]:
         out["seconds"] = _integer(
             action["seconds"], f"{field}.seconds", minimum=1, maximum=300
         )
-    elif kind == "send_embed":
+    elif kind in ("send_embed", "send_message_embed"):
         if "channel_id" in action:
             out["channel_id"] = _snowflake(action["channel_id"], f"{field}.channel_id")
+        if kind == "send_message_embed":
+            out["message"] = _string(
+                action["message"], f"{field}.message", maximum=_MAX_TEXT
+            )
         if "title" in action:
             out["title"] = _string(action["title"], f"{field}.title", maximum=256)
         if "description" in action:

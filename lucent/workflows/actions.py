@@ -351,19 +351,23 @@ class ActionRegistry:
             timestamp=True,
         )
 
-    async def _action_send_embed(
+    async def _send_container_message(
         self,
         action: dict[str, Any],
         ctx: WorkflowContext,
         variables: dict[str, str],
-        workflow: dict[str, Any],
         index: int,
+        action_name: str,
+        *,
+        content_key: str = "content",
     ) -> ActionResult:
+        """Send a LayoutView containing optional normal text above a container."""
         channel = self._channel(ctx, action, embed_links=True)
         if channel is None:
-            return ActionResult(index, "send_embed", "skipped", "no channel")
+            return ActionResult(index, action_name, "skipped", "no channel")
         container = self._build_container(action, ctx, variables)
-        content = render(action.get("content", ""), variables) or None
+        raw_content = action.get(content_key) or action.get("content", "")
+        content = render(raw_content, variables) or None
         items: list[discord.ui.Item[Any]] = []
         if content:
             items.append(discord.ui.TextDisplay(content))
@@ -376,14 +380,38 @@ class ActionRegistry:
                     existing = await channel.fetch_message(bot_msg_id)
                     await existing.edit(view=view)
                     return ActionResult(
-                        index, "send_embed", "success", f"updated {bot_msg_id}"
+                        index, action_name, "success", f"updated {bot_msg_id}"
                     )
                 except discord.NotFound:
                     pass
         sent = await channel.send(view=view)
         if action.get("dedupe") and ctx.message is not None:
             await self.repo.set_dedupe(ctx.guild.id, ctx.message.id, sent.id)
-        return ActionResult(index, "send_embed", "success", str(sent.id))
+        return ActionResult(index, action_name, "success", str(sent.id))
+
+    async def _action_send_embed(
+        self,
+        action: dict[str, Any],
+        ctx: WorkflowContext,
+        variables: dict[str, str],
+        workflow: dict[str, Any],
+        index: int,
+    ) -> ActionResult:
+        return await self._send_container_message(
+            action, ctx, variables, index, "send_embed", content_key="content"
+        )
+
+    async def _action_send_message_embed(
+        self,
+        action: dict[str, Any],
+        ctx: WorkflowContext,
+        variables: dict[str, str],
+        workflow: dict[str, Any],
+        index: int,
+    ) -> ActionResult:
+        return await self._send_container_message(
+            action, ctx, variables, index, "send_message_embed", content_key="message"
+        )
 
     async def _action_log_channel(
         self,

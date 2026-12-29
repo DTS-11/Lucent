@@ -82,3 +82,28 @@ def test_limits_come_from_the_central_entitlement_table() -> None:
         limits = limits_for_tier(tier)
         assert limits.max_active == limit_for_tier(Limit.WORKFLOWS_ACTIVE, tier)
         assert limits.max_actions == limit_for_tier(Limit.WORKFLOWS_ACTIONS, tier)
+
+
+def test_send_message_embed_schema_validation() -> None:
+    payload = copy.deepcopy(BASE)
+    payload["actions"] = [
+        {
+            "type": "send_message_embed",
+            "channel_id": 123456789012345678,
+            "message": "Welcome {user.mention}!",
+            "title": "Welcome to {guild}!",
+            "description": "Read the rules.",
+            "color": "#57F287",
+        }
+    ]
+    result = validate_workflow(payload)
+    action = result["actions"][0]
+    assert action["type"] == "send_message_embed"
+    assert action["message"] == "Welcome {user.mention}!"
+    assert action["title"] == "Welcome to {guild}!"
+    assert action["color"] == 0x57F287
+
+    missing_msg = copy.deepcopy(BASE)
+    missing_msg["actions"] = [{"type": "send_message_embed", "title": "Only embed"}]
+    with pytest.raises(WorkflowValidationError):
+        validate_workflow(missing_msg)

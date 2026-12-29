@@ -164,6 +164,78 @@ def test_message_content_workflow_reaches_action_runtime(monkeypatch) -> None:
     assert sent == ["Saw: alert: outage"]
 
 
+def test_send_message_embed_action_sends_ping_and_container(monkeypatch) -> None:
+    captured_views = []
+
+    class FakeChannel:
+        id = 20
+        mention = "<#20>"
+
+        def permissions_for(self, _member):
+            return SimpleNamespace(send_messages=True, embed_links=True)
+
+        async def send(self, content=None, *, view=None, **_kwargs):
+            captured_views.append(view)
+            return SimpleNamespace(id=101)
+
+    channel = FakeChannel()
+    guild = SimpleNamespace(
+        id=1,
+        name="Lucent",
+        me=SimpleNamespace(guild_permissions=SimpleNamespace()),
+        get_channel=lambda _id: channel,
+        get_thread=lambda _id: None,
+    )
+    monkeypatch.setattr(discord, "TextChannel", FakeChannel)
+    member = SimpleNamespace(id=42, mention="<@42>", name="alice")
+    ctx = WorkflowContext(
+        guild=guild,  # type: ignore[arg-type]
+        trigger_type="member_join",
+        member=member,  # type: ignore[arg-type]
+        channel=channel,  # type: ignore[arg-type]
+    )
+    workflow = validate_workflow(
+        {
+            "name": "welcome",
+            "trigger_type": "member_join",
+            "trigger_config": {},
+            "conditions": [],
+            "actions": [
+                {
+                    "type": "send_message_embed",
+                    "channel_id": 20,
+                    "message": "Welcome {user.mention}!",
+                    "title": "Welcome to {guild}!",
+                    "description": "Say hi to {user.name}.",
+                }
+            ],
+        }
+    )
+    registry = ActionRegistry(SimpleNamespace(user=None))
+    result = asyncio.run(
+        registry.execute(
+            workflow["actions"][0],
+            ctx,
+            build_variables(ctx),
+            workflow=workflow,
+            index=0,
+        )
+    )
+    assert result.status == "success"
+    assert len(captured_views) == 1
+    top_items = list(captured_views[0].children)
+    assert isinstance(top_items[0], discord.ui.TextDisplay)
+    assert top_items[0].content == "Welcome <@42>!"
+    assert isinstance(top_items[1], discord.ui.Container)
+    container_texts = [
+        item.content
+        for item in top_items[1].children
+        if isinstance(item, discord.ui.TextDisplay)
+    ]
+    assert any("Welcome to Lucent!" in text for text in container_texts)
+    assert any("Say hi to alice." in text for text in container_texts)
+
+
 def test_scheduled_workflows_retries_transient_db_connection_error() -> None:
     import asyncpg
 
