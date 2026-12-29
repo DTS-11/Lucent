@@ -430,10 +430,30 @@ class WorkflowRepository:
         *,
         consume: bool = True,
     ) -> bool:
-        """Return whether a cooldown has expired, consuming the slot when asked."""
+        """Return whether a cooldown has expired, atomically consuming when asked."""
 
         if self.pool is None or workflow_id is None:
             return True
+        if consume:
+            claimed = await self.pool.fetchval(
+                "INSERT INTO workflow_run_state "
+                "(state_id, workflow_id, guild_id, scope_key, run_at, metadata) "
+                "VALUES ($1::uuid, $2, $3, $4, NOW() + make_interval(secs => $5), $6::jsonb) "
+                "ON CONFLICT (workflow_id, scope_key) DO UPDATE SET "
+                "run_at = NOW() + make_interval(secs => $5), "
+                "metadata = EXCLUDED.metadata, "
+                "updated_at = NOW() "
+                "WHERE workflow_run_state.run_at IS NULL "
+                "OR workflow_run_state.run_at <= NOW() "
+                "RETURNING state_id",
+                str(uuid.uuid4()),
+                workflow_id,
+                guild_id,
+                scope_key,
+                max(0, int(seconds)),
+                _json({"kind": "cooldown", "seconds": seconds}),
+            )
+            return claimed is not None
         row = await self.pool.fetchrow(
             "SELECT run_at FROM workflow_run_state "
             "WHERE workflow_id=$1 AND guild_id=$2 AND scope_key=$3",
@@ -446,15 +466,6 @@ class WorkflowRepository:
             expires = _as_utc(row["run_at"])
             if expires > now:
                 return False
-        if consume:
-            expires = now + datetime.timedelta(seconds=seconds)
-            await self.set_state(
-                workflow_id,
-                guild_id,
-                scope_key,
-                expires,
-                {"kind": "cooldown", "seconds": seconds},
-            )
         return True
 
     async def claim_state(

@@ -242,6 +242,18 @@ class WorkflowRunner(Cog):
             for guild in list(self.bot.guilds):
                 await self.engine.ensure_schedules(guild.id)
             self._schedules_ready = True
+        else:
+            repo = getattr(self, "repo", None)
+            pool = getattr(repo, "pool", None)
+            if pool is not None:
+                rows = await pool.fetch(
+                    "SELECT DISTINCT guild_id FROM workflow_definitions "
+                    "WHERE enabled=TRUE AND trigger_type='schedule'"
+                )
+                for row in rows:
+                    guild_id = int(row["guild_id"])
+                    if self.bot.get_guild(guild_id) is not None:
+                        await self.engine.ensure_schedules(guild_id)
         await self.engine.tick_schedules()
 
     @tasks.loop(minutes=1)

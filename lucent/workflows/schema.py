@@ -258,6 +258,8 @@ def _boolean(value: Any, field: str) -> bool:
 
 
 def _snowflake(value: Any, field: str) -> int:
+    if isinstance(value, str) and value.strip().isdigit():
+        value = int(value.strip())
     return _integer(value, field, minimum=1)
 
 
@@ -1020,7 +1022,7 @@ def validate_workflow(
             else None
         )
         out["created_by"] = (
-            _snowflake(data["created_by"], "created_by")
+            _integer(data["created_by"], "created_by", minimum=0)
             if data.get("created_by") is not None
             else None
         )

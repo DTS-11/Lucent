@@ -347,7 +347,7 @@ class ActionRegistry:
         return make_container(
             title=render(action.get("title", ""), variables)[:256] or None,
             description=render(action.get("description", ""), variables)[:3800] or None,
-            color=int(action.get("color", 0x456DD4)),
+            color=int(action["color"]) if action.get("color") is not None else 0x456DD4,
             timestamp=True,
         )
 
