@@ -75,24 +75,24 @@ class WorkflowRunner(Cog):
     async def on_raw_message_delete(
         self, payload: discord.RawMessageDeleteEvent
     ) -> None:
-        if payload.guild_id is None:
+        if payload.guild_id is None or payload.cached_message is not None:
             return
         guild = self.bot.get_guild(payload.guild_id)
-        channel = guild.get_channel(payload.channel_id) if guild else None
+        channel = (
+            (guild.get_channel(payload.channel_id) or guild.get_thread(payload.channel_id))
+            if guild
+            else None
+        )
         if guild is None or not isinstance(
             channel, (discord.TextChannel, discord.Thread)
         ):
             return
-        message = payload.cached_message
-        if message is not None:
-            ctx = TRIGGERS.from_message(message, "message_delete")
-        else:
-            ctx = WorkflowContext(
-                guild=guild,
-                trigger_type="message_delete",
-                channel=channel,
-                extra={"message_id": str(payload.message_id)},
-            )
+        ctx = WorkflowContext(
+            guild=guild,
+            trigger_type="message_delete",
+            channel=channel,
+            extra={"message_id": str(payload.message_id)},
+        )
         await self._dispatch(ctx)
 
     @Cog.listener()
@@ -120,6 +120,9 @@ class WorkflowRunner(Cog):
         guild = self.bot.get_guild(payload.guild_id)
         if guild is None:
             return
+        definitions = await self.engine.workflows_for(guild.id)
+        if not any(wf.get("trigger_type") == "reaction_add" for wf in definitions):
+            return
         channel = guild.get_channel(payload.channel_id) or guild.get_thread(
             payload.channel_id
         )
@@ -132,7 +135,9 @@ class WorkflowRunner(Cog):
         emoji = str(payload.emoji)
         count = 1
         if message is not None:
-            reaction = discord.utils.get(message.reactions, emoji=emoji)
+            reaction = next(
+                (r for r in message.reactions if str(r.emoji) == emoji), None
+            )
             count = reaction.count if reaction else 1
         member = payload.member or guild.get_member(payload.user_id)
         ctx = TRIGGERS.from_reaction(

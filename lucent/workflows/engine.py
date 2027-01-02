@@ -207,6 +207,8 @@ class WorkflowEngine:
                     )
                     continue
                 run_key = f"{ctx.guild.id}:{workflow_id}:{event_key}"
+                run_id: str | None = None
+                evaluation = None
                 async with self._workflow_lock(workflow_id):
                     evaluation = await self.conditions.evaluate(
                         workflow["conditions"],
@@ -221,6 +223,7 @@ class WorkflowEngine:
                             if self.repo.available
                             else None
                         ),
+                        consume_cooldowns=False,
                     )
                     if not evaluation.passed:
                         continue
@@ -231,7 +234,6 @@ class WorkflowEngine:
                     ):
                         continue
 
-                    run_id: str | None = None
                     if self.repo.available:
                         run_id = await self.repo.record_run_start(
                             ctx.guild.id,
@@ -242,36 +244,72 @@ class WorkflowEngine:
                         )
                         if run_id is None:
                             continue
+                    cooldown_ok = await self.conditions.consume_cooldowns(
+                        workflow["conditions"],
+                        ctx,
+                        workflow_id=workflow_id,
+                        guild_id=ctx.guild.id,
+                        cooldown_checker=(
+                            self.repo.cooldown_ready if self.repo.available else None
+                        ),
+                    )
+                    if not cooldown_ok:
+                        if run_id:
+                            await self.repo.finish_run(
+                                run_id, "skipped", [], "cooldown active"
+                            )
+                        continue
                     self._seen_events[run_key] = now
+                    if len(self._seen_events) > 2000:
+                        cutoff = now - _DEDUPE_WINDOW
+                        self._seen_events = {
+                            k: v for k, v in self._seen_events.items() if v >= cutoff
+                        }
                     ctx.seen_workflows.add(workflow_id)
 
-                    task = asyncio.current_task()
-                    if task is not None:
-                        self._active_runs[run_key] = (task, run_id)
-                    try:
-                        variables = build_variables(ctx, workflow["trigger_config"])
-                        results = await self._execute_actions(workflow, ctx, variables)
+                task = asyncio.current_task()
+                if task is not None:
+                    self._active_runs[run_key] = (task, run_id)
+                try:
+                    variables = build_variables(ctx, workflow["trigger_config"])
+                    results = await self._execute_actions(workflow, ctx, variables)
+                    failed_results = [
+                        r for r in results if r.get("status") == "failed"
+                    ]
+                    if failed_results and len(failed_results) == len(results):
+                        status = "failed"
+                        error = "; ".join(
+                            f"{r.get('action')}: {r.get('detail')}"
+                            for r in failed_results
+                        )[:2000]
+                    elif failed_results:
+                        status = "completed"
+                        error = "; ".join(
+                            f"{r.get('action')}: {r.get('detail')}"
+                            for r in failed_results
+                        )[:2000]
+                    else:
                         status = "completed"
                         error = None
-                    except asyncio.CancelledError:
-                        await self.repo.finish_run(
-                            run_id or "", "cancelled", [], "cancelled"
-                        )
-                        raise
-                    except Exception as exc:
-                        status = "failed"
-                        error = f"{type(exc).__name__}: {exc}"[:2000]
-                        logger.warning("Workflow %s failed: %s", workflow_id, error)
-                        await self.repo.finish_run(run_id or "", "failed", [], error)
-                        results = []
-                    else:
-                        await self.repo.finish_run(run_id or "", status, results, error)
-                    finally:
-                        self._active_runs.pop(run_key, None)
-
-                    outcomes.append(
-                        WorkflowRunOutcome(run_id, workflow_id, status, results, error)
+                except asyncio.CancelledError:
+                    await self.repo.finish_run(
+                        run_id or "", "cancelled", [], "cancelled"
                     )
+                    raise
+                except Exception as exc:
+                    status = "failed"
+                    error = f"{type(exc).__name__}: {exc}"[:2000]
+                    logger.warning("Workflow %s failed: %s", workflow_id, error)
+                    await self.repo.finish_run(run_id or "", "failed", [], error)
+                    results = []
+                else:
+                    await self.repo.finish_run(run_id or "", status, results, error)
+                finally:
+                    self._active_runs.pop(run_key, None)
+
+                outcomes.append(
+                    WorkflowRunOutcome(run_id, workflow_id, status, results, error)
+                )
             return outcomes
         finally:
             _ACTIVE_CONTEXT.reset(token)
@@ -388,6 +426,14 @@ class WorkflowEngine:
                 )
             elif existing["status"] in ("done", "cancelled", "failed"):
                 await self.repo.reactivate_task(task_id, payload, run_at)
+                await self.repo.set_state(
+                    int(workflow["id"]),
+                    guild_id,
+                    "schedule",
+                    run_at,
+                    {"kind": "schedule", "slot": slot},
+                )
+                continue
             state = await self.repo.get_state(int(workflow["id"]), guild_id, "schedule")
             if state is None:
                 await self.repo.set_state(
@@ -409,7 +455,7 @@ class WorkflowEngine:
         for task in tasks:
             task_id = task["task_id"]
             guild_id = int(task["guild_id"])
-            payload = task["payload"]
+            payload = dict(task["payload"] or {})
             if task["kind"] != "workflow_schedule":
                 await self.repo.finish_task(task_id, "done")
                 continue
@@ -419,16 +465,27 @@ class WorkflowEngine:
             if workflow is None or not workflow.get("enabled") or guild is None:
                 await self.repo.finish_task(task_id, "done")
                 continue
-            config = workflow["trigger_config"]
-            next_run, next_slot = self.next_schedule(config)
-            state = await self.repo.get_state(workflow_id, guild_id, "schedule")
-            claimed = state is None or await self.repo.claim_state(
-                workflow_id, guild_id, "schedule"
+            is_one_shot = bool(payload.get("one_shot")) or (
+                workflow.get("trigger_type") != "schedule"
             )
-            if not claimed:
-                await self.repo.finish_task(task_id, "pending", next_run)
-                continue
-            slot = str(payload.get("slot") or "schedule")
+            config = workflow["trigger_config"]
+            slot = str(payload.get("slot") or task_id)
+            if not is_one_shot:
+                next_run, next_slot = self.next_schedule(config)
+                next_payload = {**payload, "slot": next_slot}
+                state = await self.repo.get_state(workflow_id, guild_id, "schedule")
+                claimed = state is None or await self.repo.claim_state(
+                    workflow_id, guild_id, "schedule"
+                )
+                if not claimed:
+                    await self.repo.finish_task(
+                        task_id, "pending", next_run, payload=next_payload
+                    )
+                    continue
+            else:
+                next_run = None
+                next_slot = ""
+                next_payload = None
             ctx = TRIGGERS.from_schedule(
                 guild, slot=slot, timezone=str(config.get("timezone", "UTC"))
             )
@@ -442,24 +499,33 @@ class WorkflowEngine:
                     )
                 )
             except asyncio.CancelledError:
-                await self.repo.set_state(
-                    workflow_id,
-                    guild_id,
-                    "schedule",
-                    next_run,
-                    {"kind": "schedule", "slot": next_slot},
-                )
-                await self.repo.finish_task(task_id, "pending", next_run)
                 raise
             except Exception as exc:
                 logger.warning("Scheduled workflow %s failed: %s", workflow_id, exc)
             finally:
-                await self.repo.set_state(
-                    workflow_id,
-                    guild_id,
-                    "schedule",
-                    next_run,
-                    {"kind": "schedule", "slot": next_slot},
-                )
-                await self.repo.finish_task(task_id, "pending", next_run)
+                if is_one_shot:
+                    await self.repo.finish_task(task_id, "done")
+                else:
+                    latest = await self.repo.get(guild_id, workflow_id)
+                    if latest is None or not latest.get("enabled"):
+                        await self.repo.finish_task(task_id, "cancelled")
+                    else:
+                        try:
+                            await self.repo.set_state(
+                                workflow_id,
+                                guild_id,
+                                "schedule",
+                                next_run,
+                                {"kind": "schedule", "slot": next_slot},
+                            )
+                            await self.repo.finish_task(
+                                task_id, "pending", next_run, payload=next_payload
+                            )
+                        except Exception as exc:
+                            logger.warning(
+                                "Could not reschedule workflow %s: %s",
+                                workflow_id,
+                                exc,
+                            )
+                            await self.repo.finish_task(task_id, "cancelled")
         return outcomes

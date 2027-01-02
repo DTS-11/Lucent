@@ -78,7 +78,11 @@ class LogService:
                 return fallback
             if row is not None:
                 config["log_channel_id"] = row["log_channel_id"]
-                config["log_modules"] = list(row["log_modules"] or ["all"])
+                config["log_modules"] = (
+                    list(row["log_modules"])
+                    if row["log_modules"] is not None
+                    else ["all"]
+                )
 
         self._cache[guild_id] = deepcopy(config)
         self._cache_expires[guild_id] = time.monotonic() + _CACHE_TTL_SECONDS
@@ -102,34 +106,43 @@ class LogService:
         *,
         modules: list[str] | None = None,
     ) -> dict[str, Any]:
+        config: dict[str, Any] = {
+            "guild_id": guild_id,
+            "log_channel_id": channel_id,
+            "log_modules": list(modules) if modules is not None else ["all"],
+        }
         if self.db is not None:
             if modules is None:
-                await self.db.execute(
+                row = await self.db.fetchrow(
                     """INSERT INTO guild_config (guild_id, log_channel_id)
                        VALUES ($1, $2)
                        ON CONFLICT (guild_id) DO UPDATE
                        SET log_channel_id=EXCLUDED.log_channel_id,
-                           updated_at=NOW()""",
+                           updated_at=NOW()
+                       RETURNING guild_id, log_channel_id, log_modules""",
                     guild_id,
                     channel_id,
                 )
             else:
-                await self.db.execute(
+                row = await self.db.fetchrow(
                     """INSERT INTO guild_config (guild_id, log_channel_id, log_modules)
                        VALUES ($1, $2, $3::text[])
                        ON CONFLICT (guild_id) DO UPDATE
                        SET log_channel_id=EXCLUDED.log_channel_id,
                            log_modules=EXCLUDED.log_modules,
-                           updated_at=NOW()""",
+                           updated_at=NOW()
+                       RETURNING guild_id, log_channel_id, log_modules""",
                     guild_id,
                     channel_id,
                     list(modules),
                 )
-        self.invalidate(guild_id)
-        config = await self.get(guild_id)
-        config["log_channel_id"] = channel_id
-        if modules is not None:
-            config["log_modules"] = list(modules)
+            if row is not None:
+                config["log_channel_id"] = row["log_channel_id"]
+                config["log_modules"] = (
+                    list(row["log_modules"])
+                    if row["log_modules"] is not None
+                    else ["all"]
+                )
         self._cache[guild_id] = deepcopy(config)
         self._cache_expires[guild_id] = time.monotonic() + _CACHE_TTL_SECONDS
         return config
@@ -154,20 +167,38 @@ class LogService:
             normalized = ["all"]
 
         previous = set(await self.get_modules(guild_id))
-        removed = sorted(previous - set(normalized)) if "all" not in previous else []
+        removed = (
+            []
+            if "all" in normalized or "all" in previous
+            else sorted(previous - set(normalized))
+        )
 
+        config: dict[str, Any] = {
+            "guild_id": guild_id,
+            "log_channel_id": (
+                self._cache[guild_id]["log_channel_id"]
+                if guild_id in self._cache
+                else None
+            ),
+            "log_modules": list(normalized),
+        }
         if self.db is not None:
-            await self.db.execute(
+            row = await self.db.fetchrow(
                 """INSERT INTO guild_config (guild_id, log_modules)
                    VALUES ($1, $2::text[])
                    ON CONFLICT (guild_id) DO UPDATE
-                   SET log_modules=EXCLUDED.log_modules, updated_at=NOW()""",
+                   SET log_modules=EXCLUDED.log_modules, updated_at=NOW()
+                   RETURNING guild_id, log_channel_id, log_modules""",
                 guild_id,
                 normalized,
             )
-        self.invalidate(guild_id)
-        config = await self.get(guild_id)
-        config["log_modules"] = list(normalized)
+            if row is not None:
+                config["log_channel_id"] = row["log_channel_id"]
+                config["log_modules"] = (
+                    list(row["log_modules"])
+                    if row["log_modules"] is not None
+                    else []
+                )
         self._cache[guild_id] = deepcopy(config)
         self._cache_expires[guild_id] = time.monotonic() + _CACHE_TTL_SECONDS
         return normalized, removed

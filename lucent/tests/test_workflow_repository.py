@@ -28,9 +28,10 @@ def test_get_dedupe_uses_base_table_column_names() -> None:
     pool = RecordingPool(4242)
     repo = WorkflowRepository(pool)  # type: ignore[arg-type]
 
-    assert asyncio.run(repo.get_dedupe(10, 20)) == 4242
+    assert asyncio.run(repo.get_dedupe(10, 20, workflow_id=7)) == 4242
     statement = pool.statements[0]
     assert "SELECT bot_message_id FROM workflow_dedupe" in statement
+    assert "workflow_id=$2" in statement
     assert "bot_msg_id" not in statement
 
 

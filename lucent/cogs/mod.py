@@ -555,10 +555,23 @@ class Mod(Cog, emoji=1268851270136107048):
         if ctx.interaction is not None:
             await ctx.defer()
 
+        if days < 1 or days > 30:
+            return await ctx.send(
+                view=red_view(
+                    description=f"{self.bot.no} Prune days must be between 1 and 30."
+                )
+            )
         reason = f"Prune members initiated by {ctx.author}"
-        est_pruned = await ctx.guild.estimate_pruned_members(
-            days=days, roles=parsed_roles
-        )
+        try:
+            est_pruned = await ctx.guild.estimate_pruned_members(
+                days=days, roles=parsed_roles
+            )
+        except discord.HTTPException as exc:
+            return await ctx.send(
+                view=red_view(
+                    description=f"{self.bot.no} Could not estimate pruned members: {exc}"
+                )
+            )
         confirm = ConfirmationView(
             ctx,
             60,
@@ -573,7 +586,10 @@ class Mod(Cog, emoji=1268851270136107048):
             return await msg.edit(
                 view=red_view(description=f"{self.bot.no} Aborted pruning members.")
             )
-        await msg.delete()
+        try:
+            await msg.delete()
+        except discord.HTTPException:
+            pass
         m = await ctx.send(view=orange_view(description="Pruning members..."))
 
         try:
@@ -700,6 +716,13 @@ class Mod(Cog, emoji=1268851270136107048):
                     )
                 )
 
+            if seconds > 21600:
+                return await ctx.send(
+                    view=red_view(
+                        description=f"{self.bot.no} Slowmode cannot exceed 21600 seconds (6 hours)."
+                    )
+                )
+
             await ctx.channel.edit(slowmode_delay=seconds)
             await ctx.send(
                 view=green_view(
@@ -765,7 +788,7 @@ class Mod(Cog, emoji=1268851270136107048):
         """
 
         if ctx.guild is not None:
-            role = ctx.guild.default_role or role
+            role = role or ctx.guild.default_role
             reason = f"Action done by {ctx.author}"
             if ctx.interaction is not None:
                 await ctx.defer()
@@ -785,25 +808,36 @@ class Mod(Cog, emoji=1268851270136107048):
                         description=f"{self.bot.no} Aborted lockdown process."
                     )
                 )
-            await msg.delete()
+            try:
+                await msg.delete()
+            except discord.HTTPException:
+                pass
             m = await ctx.send(
                 view=orange_view(description="Server lockdown initiated...")
             )
 
+            failed = 0
             for tc in ctx.guild.text_channels:
-                await tc.set_permissions(
-                    role, send_messages=False, add_reactions=False, reason=reason
-                )
+                try:
+                    await tc.set_permissions(
+                        role, send_messages=False, add_reactions=False, reason=reason
+                    )
+                except discord.HTTPException:
+                    failed += 1
 
             for vc in ctx.guild.voice_channels:
-                await vc.set_permissions(
-                    role, connect=False, speak=False, reason=reason
-                )
+                try:
+                    await vc.set_permissions(
+                        role, connect=False, speak=False, reason=reason
+                    )
+                except discord.HTTPException:
+                    failed += 1
 
+            suffix = f"\n⚠️ Failed to update {failed} channel(s)." if failed else ""
             await m.edit(
                 view=green_view(
                     title="🔒 Server Locked",
-                    description=f"{self.bot.yes} The server has been locked by a staff member. You are **not timed out**.",
+                    description=f"{self.bot.yes} The server has been locked by a staff member. You are **not timed out**.{suffix}",
                     header=f"-# {ctx.author}",
                     footer=ctx.guild.name,
                     timestamp=True,
@@ -868,7 +902,7 @@ class Mod(Cog, emoji=1268851270136107048):
         """
 
         if ctx.guild is not None:
-            role = ctx.guild.default_role or role
+            role = role or ctx.guild.default_role
             reason = f"Action done by {ctx.author}"
             if ctx.interaction is not None:
                 await ctx.defer()
@@ -886,27 +920,39 @@ class Mod(Cog, emoji=1268851270136107048):
                 return await msg.edit(
                     view=red_view(description=f"{self.bot.no} Aborted unlock process.")
                 )
-            await msg.delete()
+            try:
+                await msg.delete()
+            except discord.HTTPException:
+                pass
             m = await ctx.send(
                 view=orange_view(description="Server unlock initiated...")
             )
 
+            failed = 0
             for tc in ctx.guild.text_channels:
-                await tc.set_permissions(
-                    role,
-                    send_messages=True,
-                    add_reactions=True,
-                    read_message_history=True,
-                    reason=reason,
-                )
+                try:
+                    await tc.set_permissions(
+                        role,
+                        send_messages=None,
+                        add_reactions=None,
+                        reason=reason,
+                    )
+                except discord.HTTPException:
+                    failed += 1
 
             for vc in ctx.guild.voice_channels:
-                await vc.set_permissions(role, connect=True, speak=True, reason=reason)
+                try:
+                    await vc.set_permissions(
+                        role, connect=None, speak=None, reason=reason
+                    )
+                except discord.HTTPException:
+                    failed += 1
 
+            suffix = f"\n⚠️ Failed to update {failed} channel(s)." if failed else ""
             await m.edit(
                 view=green_view(
                     title="🔓 Server Unlocked",
-                    description=f"{self.bot.yes} The server has been unlocked.",
+                    description=f"{self.bot.yes} The server has been unlocked.{suffix}",
                     header=f"-# {ctx.author}",
                     footer=ctx.guild.name,
                     timestamp=True,
@@ -1022,8 +1068,6 @@ class Mod(Cog, emoji=1268851270136107048):
             )
 
         else:
-            if ctx.interaction is None:
-                await ctx.message.delete()
             if isinstance(
                 ctx.channel,
                 (
@@ -1033,6 +1077,11 @@ class Mod(Cog, emoji=1268851270136107048):
                     discord.Thread,
                 ),
             ):
+                if ctx.interaction is None:
+                    try:
+                        await ctx.message.delete()
+                    except discord.HTTPException:
+                        pass
                 deleted = await ctx.channel.purge(limit=amount)
                 await ctx.send(
                     view=green_view(
@@ -1081,7 +1130,7 @@ class Mod(Cog, emoji=1268851270136107048):
                 (
                     discord.TextChannel,
                     discord.StageChannel,
-                    discord.ForumChannel,
+                    discord.VoiceChannel,
                     discord.Thread,
                 ),
             ):
@@ -1109,6 +1158,17 @@ class Mod(Cog, emoji=1268851270136107048):
         if ctx.guild:
             await self.moderation.record_manual(
                 ctx.guild.id, member.id, ctx.author.id, "kick", reason=reason
+            )
+            self.bot.dispatch(
+                "moderation_event",
+                ctx.guild,
+                {
+                    "action_type": "kick",
+                    "source": "manual",
+                    "user_id": member.id,
+                    "moderator_user_id": ctx.author.id,
+                    "reason": reason,
+                },
             )
         await ctx.send(
             view=green_view(description=f"{self.bot.yes} Kicked {member.mention}")
@@ -1144,6 +1204,17 @@ class Mod(Cog, emoji=1268851270136107048):
             if ctx.guild:
                 await self.moderation.record_manual(
                     ctx.guild.id, member.id, ctx.author.id, "kick", reason=item_reason
+                )
+                self.bot.dispatch(
+                    "moderation_event",
+                    ctx.guild,
+                    {
+                        "action_type": "kick",
+                        "source": "manual",
+                        "user_id": member.id,
+                        "moderator_user_id": ctx.author.id,
+                        "reason": item_reason,
+                    },
                 )
             kicked += 1
         if kicked == 0:
@@ -1192,6 +1263,17 @@ class Mod(Cog, emoji=1268851270136107048):
             await self.moderation.record_manual(
                 ctx.guild.id, user_id, ctx.author.id, "ban", reason=reason
             )
+            self.bot.dispatch(
+                "moderation_event",
+                ctx.guild,
+                {
+                    "action_type": "ban",
+                    "source": "manual",
+                    "user_id": user_id,
+                    "moderator_user_id": ctx.author.id,
+                    "reason": reason,
+                },
+            )
             await ctx.send(
                 view=green_view(description=f"{self.bot.yes} Banned {target.mention}")
             )
@@ -1199,6 +1281,17 @@ class Mod(Cog, emoji=1268851270136107048):
             await ctx.guild.ban(discord.Object(id=user_id), reason=f"{reason}")
             await self.moderation.record_manual(
                 ctx.guild.id, user_id, ctx.author.id, "ban", reason=reason
+            )
+            self.bot.dispatch(
+                "moderation_event",
+                ctx.guild,
+                {
+                    "action_type": "ban",
+                    "source": "manual",
+                    "user_id": user_id,
+                    "moderator_user_id": ctx.author.id,
+                    "reason": reason,
+                },
             )
             try:
                 user = await self.bot.fetch_user(user_id)
@@ -1296,6 +1389,17 @@ class Mod(Cog, emoji=1268851270136107048):
                 await self.moderation.record_manual(
                     ctx.guild.id, target.id, ctx.author.id, "ban", reason=audit
                 )
+                self.bot.dispatch(
+                    "moderation_event",
+                    ctx.guild,
+                    {
+                        "action_type": "ban",
+                        "source": "manual",
+                        "user_id": target.id,
+                        "moderator_user_id": ctx.author.id,
+                        "reason": audit,
+                    },
+                )
             banned += 1
             await ctx.send(
                 view=green_view(description=f"{self.bot.yes} Banned {target}")
@@ -1319,10 +1423,30 @@ class Mod(Cog, emoji=1268851270136107048):
 
         if not ctx.guild:
             return
+        if await self._reject_hierarchy(ctx, member):
+            return
 
         reason = reason or f"Banned by {ctx.author} (ID: {ctx.author.id})"
         await ctx.guild.ban(member, reason=reason)
-        await ctx.guild.unban(member, reason=reason)
+        try:
+            await ctx.guild.unban(member, reason=reason)
+        except discord.HTTPException:
+            await self.moderation.record_manual(
+                ctx.guild.id,
+                member.id,
+                ctx.author.id,
+                "ban",
+                reason=reason,
+                metadata={"softban_unban_failed": True},
+            )
+            return await ctx.send(
+                view=red_view(
+                    description=(
+                        f"{self.bot.no} {member.mention} was **banned**, "
+                        "but the follow-up unban failed. Unban them manually if intended."
+                    )
+                )
+            )
         await self.moderation.record_manual(
             ctx.guild.id,
             member.id,
@@ -1330,6 +1454,18 @@ class Mod(Cog, emoji=1268851270136107048):
             "kick",
             reason=reason,
             metadata={"softban": True},
+        )
+        self.bot.dispatch(
+            "moderation_event",
+            ctx.guild,
+            {
+                "action_type": "kick",
+                "source": "manual",
+                "user_id": member.id,
+                "moderator_user_id": ctx.author.id,
+                "reason": reason,
+                "softban": True,
+            },
         )
         await ctx.send(
             view=green_view(
@@ -1343,13 +1479,30 @@ class Mod(Cog, emoji=1268851270136107048):
         try:
             if ctx.guild is not None:
                 user = self.bot.get_user(id)
+                if user is None:
+                    try:
+                        user = await self.bot.fetch_user(id)
+                    except discord.HTTPException:
+                        user = None
                 reason = f"Unbanned by {ctx.author} (ID: {ctx.author.id})"
                 await ctx.guild.unban(discord.Object(id=id), reason=reason)
                 await self.moderation.record_manual(
                     ctx.guild.id, id, ctx.author.id, "unban", reason=reason
                 )
+                self.bot.dispatch(
+                    "moderation_event",
+                    ctx.guild,
+                    {
+                        "action_type": "unban",
+                        "source": "manual",
+                        "user_id": id,
+                        "moderator_user_id": ctx.author.id,
+                    },
+                )
                 await ctx.send(
-                    view=green_view(description=f"{self.bot.yes} Unbanned {user}")
+                    view=green_view(
+                        description=f"{self.bot.yes} Unbanned {user or f'<@{id}>'}"
+                    )
                 )
 
         except discord.NotFound:
@@ -1393,6 +1546,18 @@ class Mod(Cog, emoji=1268851270136107048):
                 "timeout",
                 reason=reason,
                 duration_seconds=int(humanly_duration),
+            )
+            self.bot.dispatch(
+                "moderation_event",
+                ctx.guild,
+                {
+                    "action_type": "timeout",
+                    "source": "manual",
+                    "user_id": member.id,
+                    "moderator_user_id": ctx.author.id,
+                    "reason": reason,
+                    "duration_seconds": int(humanly_duration),
+                },
             )
         await ctx.send(
             view=green_view(
@@ -1500,16 +1665,40 @@ class Mod(Cog, emoji=1268851270136107048):
             try:
                 parsed_color = discord.Color.from_str(color)
             except ValueError:
-                named = getattr(
-                    discord.Color, color.strip().lower().replace(" ", "_"), None
-                )
-                if not callable(named):
+                _named_colors = {
+                    "default": discord.Color.default,
+                    "teal": discord.Color.teal,
+                    "dark_teal": discord.Color.dark_teal,
+                    "green": discord.Color.green,
+                    "dark_green": discord.Color.dark_green,
+                    "blue": discord.Color.blue,
+                    "dark_blue": discord.Color.dark_blue,
+                    "purple": discord.Color.purple,
+                    "dark_purple": discord.Color.dark_purple,
+                    "magenta": discord.Color.magenta,
+                    "dark_magenta": discord.Color.dark_magenta,
+                    "gold": discord.Color.gold,
+                    "dark_gold": discord.Color.dark_gold,
+                    "orange": discord.Color.orange,
+                    "dark_orange": discord.Color.dark_orange,
+                    "red": discord.Color.red,
+                    "dark_red": discord.Color.dark_red,
+                    "lighter_grey": discord.Color.lighter_grey,
+                    "dark_grey": discord.Color.dark_grey,
+                    "light_grey": discord.Color.light_grey,
+                    "darker_grey": discord.Color.darker_grey,
+                    "blurple": discord.Color.blurple,
+                    "greyple": discord.Color.greyple,
+                    "yellow": discord.Color.yellow,
+                }
+                factory = _named_colors.get(color.strip().lower().replace(" ", "_"))
+                if factory is None:
                     return await ctx.send(
                         view=red_view(
                             description=f"{self.bot.no} Invalid color: `{color}`."
                         )
                     )
-                parsed_color = cast(discord.Color, named())
+                parsed_color = factory()
 
         if ctx.guild is not None:
             await ctx.guild.create_role(
@@ -1585,7 +1774,9 @@ class Mod(Cog, emoji=1268851270136107048):
                 )
             )
 
-    async def _delete_channel(self, ctx: Context, channel: discord.TextChannel):
+    async def _delete_channel(
+        self, ctx: Context, channel: discord.TextChannel | discord.ForumChannel
+    ):
         """Delete a channel."""
         if ctx.guild and channel.guild.id != ctx.guild.id:
             return await ctx.send(
@@ -1746,7 +1937,10 @@ class Mod(Cog, emoji=1268851270136107048):
                 )
             )
 
-        if ctx.guild.me.top_role.position <= member.top_role.position:
+        if (
+            ctx.guild.me is None
+            or ctx.guild.me.top_role.position <= member.top_role.position
+        ):
             return await ctx.send(
                 view=red_view(
                     description=f"{self.bot.no} I can't warn someone with a higher or equal role to mine."
@@ -1759,6 +1953,17 @@ class Mod(Cog, emoji=1268851270136107048):
             ctx.author.id,
             "warn",
             reason=reason,
+        )
+        self.bot.dispatch(
+            "moderation_event",
+            ctx.guild,
+            {
+                "action_type": "warn",
+                "source": "manual",
+                "user_id": member.id,
+                "moderator_user_id": ctx.author.id,
+                "reason": reason,
+            },
         )
 
         warn_count = await self.moderation.warn_count(
@@ -1830,6 +2035,7 @@ class Mod(Cog, emoji=1268851270136107048):
             ctx.guild.id,
             subject_user_id=member.id,
             action_types=WARN_ACTIONS,
+            status="active",
             limit=500,
         )
 
@@ -1847,7 +2053,7 @@ class Mod(Cog, emoji=1268851270136107048):
 
         total = len(records)
         threshold_note = ""
-        for t in thresholds:
+        for t in sorted(thresholds, key=lambda x: int(x["warns"])):
             if total >= int(t["warns"]):
                 threshold_note = (
                     f"\n⚠️ **{t['warns']}-warn threshold** reached → "
@@ -1900,7 +2106,11 @@ class Mod(Cog, emoji=1268851270136107048):
             warn_id,
             subject_user_id=member.id,
         )
-        if case is None or case.get("status") != "active":
+        if (
+            case is None
+            or case.get("status") != "active"
+            or case.get("action_type") not in WARN_ACTIONS
+        ):
             return await ctx.send(
                 view=red_view(
                     description=f"{self.bot.no} Warn ID `{warn_id}` not found for {member.mention}."
@@ -1979,11 +2189,11 @@ class Mod(Cog, emoji=1268851270136107048):
         self,
         ctx: Context,
         targets: str,
-        soft: bool = False,
         *,
         reason: str | None = None,
+        soft: bool = False,
     ) -> Any:
-        """Ban one or more members; soft:true bans then unbans them."""
+        """Ban one or more members; prefix reason with soft:true to ban then unban."""
         ids = self._extract_ids(targets)
         if not ids or ctx.guild is None:
             return await ctx.send(
@@ -1992,10 +2202,24 @@ class Mod(Cog, emoji=1268851270136107048):
                 )
             )
 
+        if reason:
+            soft_match = re.match(
+                r"^soft\s*[:=]\s*(true|false|yes|no|1|0)(?:\s+(.*))?$",
+                reason.strip(),
+                re.IGNORECASE | re.DOTALL,
+            )
+            if soft_match:
+                soft = soft_match.group(1).lower() in {"true", "yes", "1"}
+                reason = (soft_match.group(2) or "").strip() or None
+
         audit = reason or f"Banned by {ctx.author} (ID: {ctx.author.id})"
         if soft:
             banned: list[str] = []
+            unban_failed: list[str] = []
+            bot_id = getattr(self.bot.user, "id", None)
             for user_id in ids:
+                if user_id == ctx.author.id or (bot_id is not None and user_id == bot_id):
+                    continue
                 member = ctx.guild.get_member(user_id)
                 if (
                     member is not None
@@ -2006,15 +2230,56 @@ class Mod(Cog, emoji=1268851270136107048):
                     await ctx.guild.ban(
                         member or discord.Object(id=user_id), reason=audit
                     )
-                    await ctx.guild.unban(discord.Object(id=user_id), reason=audit)
-                    banned.append(f"<@{user_id}>")
                 except discord.HTTPException:
                     continue
-            if not banned:
+                try:
+                    await ctx.guild.unban(discord.Object(id=user_id), reason=audit)
+                except discord.HTTPException:
+                    await self.moderation.record_manual(
+                        ctx.guild.id,
+                        user_id,
+                        ctx.author.id,
+                        "ban",
+                        reason=audit,
+                        metadata={"softban_unban_failed": True},
+                    )
+                    unban_failed.append(f"<@{user_id}>")
+                    continue
+                await self.moderation.record_manual(
+                    ctx.guild.id,
+                    user_id,
+                    ctx.author.id,
+                    "kick",
+                    reason=audit,
+                    metadata={"softban": True},
+                )
+                self.bot.dispatch(
+                    "moderation_event",
+                    ctx.guild,
+                    {
+                        "action_type": "kick",
+                        "source": "manual",
+                        "user_id": user_id,
+                        "moderator_user_id": ctx.author.id,
+                        "softban": True,
+                    },
+                )
+                banned.append(f"<@{user_id}>")
+            if not banned and not unban_failed:
                 return await ctx.send(
                     view=red_view(
                         description=f"{self.bot.no} Could not soft-ban those users."
                     )
+                )
+            if unban_failed:
+                parts = []
+                if banned:
+                    parts.append(f"Soft-banned {', '.join(banned)}.")
+                parts.append(
+                    f"Banned {', '.join(unban_failed)}, but the follow-up unban failed."
+                )
+                return await ctx.send(
+                    view=red_view(description=f"{self.bot.no} {' '.join(parts)}")
                 )
             return await ctx.send(
                 view=green_view(
@@ -2307,7 +2572,7 @@ class Mod(Cog, emoji=1268851270136107048):
         ctx: Context,
         action: Literal["create", "delete", "list", "topic"],
         name: str | None = None,
-        channel: discord.TextChannel | None = None,
+        channel: discord.TextChannel | discord.ForumChannel | None = None,
         text: str | None = None,
     ) -> Any:
         """Manage channels with a single command."""

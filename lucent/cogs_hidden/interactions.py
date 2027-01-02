@@ -32,38 +32,51 @@ class RoleMenuEvents(Cog):
         self.bot = bot
         self._last_sync_at: datetime.datetime | None = None
 
-    async def cog_load(self) -> None:
-        self._last_sync_at = datetime.datetime.now(datetime.timezone.utc)
-        if self.bot.db:
-            rows = await run_with_db_retry(
-                lambda: self.bot.db.fetch(
-                    "SELECT * FROM role_menus WHERE enabled=TRUE AND message_id IS NOT NULL"
-                ),
+    async def register_persistent_views(self) -> None:
+        if not self.bot.db:
+            return
+        if self._last_sync_at is None:
+            now_db = await run_with_db_retry(
+                lambda: self.bot.db.fetchval("SELECT NOW()"),
                 pool=self.bot.db,
                 log=logger,
-                label="Role menu startup registration",
+                label="Role menu sync clock init",
+                default=None,
+            )
+            self._last_sync_at = now_db or datetime.datetime.now(datetime.timezone.utc)
+        rows = await run_with_db_retry(
+            lambda: self.bot.db.fetch(
+                "SELECT * FROM role_menus WHERE enabled=TRUE AND message_id IS NOT NULL"
+            ),
+            pool=self.bot.db,
+            log=logger,
+            label="Role menu startup registration",
+            default=[],
+        )
+        for row in rows:
+            menu = dict(row)
+            items = await run_with_db_retry(
+                lambda m_id=menu["id"]: _fetch_items(self.bot, m_id),
+                pool=self.bot.db,
+                log=logger,
+                label=f"Role menu items lookup ({menu['id']})",
                 default=[],
             )
-            for row in rows:
-                menu = dict(row)
-                items = await run_with_db_retry(
-                    lambda m_id=menu["id"]: _fetch_items(self.bot, m_id),
-                    pool=self.bot.db,
-                    log=logger,
-                    label=f"Role menu items lookup ({menu['id']})",
-                    default=[],
+            guild = self.bot.get_guild(menu["guild_id"])
+            try:
+                view = RoleMenuView(menu, items, guild)
+                self.bot.add_view(view, message_id=menu["message_id"])
+            except Exception as e:
+                logger.warning(
+                    "Failed to register role menu %s: %r",
+                    menu["id"],
+                    e,
+                    exc_info=e,
                 )
-                guild = self.bot.get_guild(menu["guild_id"])
-                try:
-                    view = RoleMenuView(menu, items, guild)
-                    self.bot.add_view(view, message_id=menu["message_id"])
-                except Exception as e:
-                    logger.warning(
-                        "Failed to register role menu %s: %r",
-                        menu["id"],
-                        e,
-                        exc_info=e,
-                    )
+
+    async def cog_load(self) -> None:
+        if self.bot.db:
+            await self.register_persistent_views()
         if not self._sync_updated_menus.is_running():
             self._sync_updated_menus.start()
 
@@ -76,7 +89,14 @@ class RoleMenuEvents(Cog):
         if not self.bot.db:
             return 0
         if self._last_sync_at is None:
-            self._last_sync_at = datetime.datetime.now(datetime.timezone.utc)
+            now_db = await run_with_db_retry(
+                lambda: self.bot.db.fetchval("SELECT NOW()"),
+                pool=self.bot.db,
+                log=logger,
+                label="Role menu sync clock init",
+                default=None,
+            )
+            self._last_sync_at = now_db or datetime.datetime.now(datetime.timezone.utc)
             return 0
 
         rows = await run_with_db_retry(
@@ -95,9 +115,11 @@ class RoleMenuEvents(Cog):
             return 0
         refreshed = 0
         for row in rows:
+            ok = False
             try:
-                await refresh_menu(self.bot, row["id"], row["guild_id"])
-                refreshed += 1
+                ok = await refresh_menu(self.bot, row["id"], row["guild_id"])
+                if ok:
+                    refreshed += 1
             except Exception as exc:
                 logger.warning(
                     "Failed to auto-refresh role menu %s: %r",
@@ -105,7 +127,11 @@ class RoleMenuEvents(Cog):
                     exc,
                     exc_info=exc,
                 )
-            if row["updated_at"] > self._last_sync_at:
+            if ok and row["updated_at"] > self._last_sync_at:
+                self._last_sync_at = row["updated_at"]
+            elif not ok and row["updated_at"] > self._last_sync_at:
+                # Advance past deleted/inaccessible menu messages so the sync loop
+                # does not retry the same dead message every 10 seconds forever.
                 self._last_sync_at = row["updated_at"]
         return refreshed
 
@@ -129,8 +155,11 @@ class TicketInteractions(Cog):
     def __init__(self, bot: Lucent):
         self.bot = bot
 
-    async def cog_load(self) -> None:
+    async def register_persistent_views(self) -> None:
         self.bot.add_view(TicketView(self.bot))
+        # TicketSettings resolves the target thread from interaction.channel_id,
+        # so a single persistent registration handles all open ticket threads.
+        self.bot.add_view(TicketSettings(0, self.bot))
         if not self.bot.db:
             return
 
@@ -152,16 +181,15 @@ class TicketInteractions(Cog):
                     panel["button_emoji"] or "\N{ADMISSION TICKETS}",
                 )
                 self.bot.add_view(view, message_id=panel["message_id"])
-
-            # TicketSettings resolves the target thread from interaction.channel_id,
-            # so a single persistent registration handles all open ticket threads.
-            self.bot.add_view(TicketSettings(0, self.bot))
         except Exception as exc:
             logger.warning(
                 "Failed to restore ticket views: %r",
                 exc,
                 exc_info=exc,
             )
+
+    async def cog_load(self) -> None:
+        await self.register_persistent_views()
 
 
 async def setup(bot: Lucent) -> None:

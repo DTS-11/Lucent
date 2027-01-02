@@ -174,6 +174,12 @@ class Tags(Cog, emoji=1268850578415681546):
                         description=f"{self.bot.no} Tag name length cannot exceed 50 characters!"
                     )
                 )
+            if not content.strip() or len(content) > 2000:
+                return await ctx.send(
+                    view=red_view(
+                        description=f"{self.bot.no} Tag content must be between 1 and 2000 characters."
+                    )
+                )
 
             service = getattr(self.bot, "entitlements", None)
             tier = (
@@ -261,7 +267,8 @@ class Tags(Cog, emoji=1268850578415681546):
 
         if self.bot.db and ctx.guild is not None:
             data = await self.bot.db.fetch(
-                "SELECT tag_name FROM tags WHERE guild_id=$1", ctx.guild.id
+                "SELECT tag_name FROM tags WHERE guild_id=$1 ORDER BY tag_name ASC",
+                ctx.guild.id,
             )
 
             if data:
@@ -311,8 +318,14 @@ class Tags(Cog, emoji=1268850578415681546):
         """Edit the content of an existing tag."""
 
         if self.bot.db and ctx.guild:
+            if not content.strip() or len(content) > 2000:
+                return await ctx.send(
+                    view=red_view(
+                        description=f"{self.bot.no} Tag content must be between 1 and 2000 characters."
+                    )
+                )
             updated = await self.bot.db.execute(
-                "UPDATE tags SET content=$1 WHERE guild_id=$2 AND tag_name=$3",
+                "UPDATE tags SET content=$1, updated_at=NOW() WHERE guild_id=$2 AND tag_name=$3",
                 content,
                 ctx.guild.id,
                 tag,

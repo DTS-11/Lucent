@@ -15,6 +15,8 @@ from discord.ext.commands import Context
 
 from core.bot import Lucent
 from core.cog import Cog
+from core.entitlements import Limit, Tier, limit_for_tier, quota_message
+from utils.config import UPGRADE_URL
 from utils.container import (
     build_render_vars,
     container_from_data,
@@ -98,10 +100,17 @@ class Templates(Cog, emoji=1497265635183431770):
         if not ctx.guild or not self.bot.db:
             return
 
+        name = name.strip()
+        if not 1 <= len(name) <= 100:
+            return await ctx.send(
+                view=red_view(
+                    description=f"{self.bot.no} Template name must be between 1 and 100 characters."
+                )
+            )
         json_data = _strip_codeblock(json_data)
         try:
             data = json.loads(json_data)
-        except json.JSONDecodeError as e:
+        except (json.JSONDecodeError, RecursionError) as e:
             return await ctx.send(
                 view=red_view(description=f"{self.bot.no} Invalid JSON: `{e}`")
             )
@@ -111,6 +120,13 @@ class Templates(Cog, emoji=1497265635183431770):
                     description=f"{self.bot.no} Template data must be a JSON object `{{}}`."
                 )
             )
+        service = getattr(self.bot, "entitlements", None)
+        tier = (
+            await service.tier_for(ctx.guild.id) if service is not None else Tier.FREE
+        )
+        if tier < Tier.PLUS:
+            data.pop("thumbnail", None)
+            data.pop("image", None)
         try:
             container_from_data(data)
         except Exception as e:
@@ -120,13 +136,57 @@ class Templates(Cog, emoji=1497265635183431770):
                 )
             )
 
-        row = await self.bot.db.fetchrow(
-            "INSERT INTO embed_templates (guild_id, name, data, created_by) VALUES ($1,$2,$3,$4) RETURNING id",
-            ctx.guild.id,
-            name,
-            data,
-            ctx.author.id,
-        )
+        limit = limit_for_tier(Limit.TEMPLATES_MAX, tier)
+        try:
+            if hasattr(self.bot.db, "acquire"):
+                async with self.bot.db.acquire() as conn:
+                    async with conn.transaction():
+                        await conn.execute(
+                            "SELECT pg_advisory_xact_lock($1)", ctx.guild.id
+                        )
+                        used = int(
+                            await conn.fetchval(
+                                "SELECT COUNT(*) FROM embed_templates WHERE guild_id=$1",
+                                ctx.guild.id,
+                            )
+                            or 0
+                        )
+                        if limit is not None and used >= limit:
+                            return await ctx.send(
+                                view=orange_view(
+                                    description=(
+                                        f"{self.bot.no} {quota_message(Limit.TEMPLATES_MAX, tier, used=used)}\n"
+                                        f"[Compare plans]({UPGRADE_URL})."
+                                    )
+                                )
+                            )
+                        row = await conn.fetchrow(
+                            "INSERT INTO embed_templates (guild_id, name, data, created_by) "
+                            "VALUES ($1,$2,$3::jsonb,$4) RETURNING id",
+                            ctx.guild.id,
+                            name,
+                            json.dumps(data),
+                            ctx.author.id,
+                        )
+            else:
+                row = await self.bot.db.fetchrow(
+                    "INSERT INTO embed_templates (guild_id, name, data, created_by) "
+                    "VALUES ($1,$2,$3::jsonb,$4) RETURNING id",
+                    ctx.guild.id,
+                    name,
+                    json.dumps(data),
+                    ctx.author.id,
+                )
+        except Exception as e:
+            if type(e).__name__ == "UniqueViolationError" or getattr(
+                e, "sqlstate", None
+            ) == "23505":
+                return await ctx.send(
+                    view=red_view(
+                        description=f"{self.bot.no} A template named **{name}** already exists."
+                    )
+                )
+            raise
         await ctx.send(
             view=green_view(
                 description=(
@@ -148,7 +208,7 @@ class Templates(Cog, emoji=1497265635183431770):
         json_data = _strip_codeblock(json_data)
         try:
             data = json.loads(json_data)
-        except json.JSONDecodeError as e:
+        except (json.JSONDecodeError, RecursionError) as e:
             return await ctx.send(
                 view=red_view(description=f"{self.bot.no} Invalid JSON: `{e}`")
             )
@@ -158,6 +218,13 @@ class Templates(Cog, emoji=1497265635183431770):
                     description=f"{self.bot.no} Template data must be a JSON object `{{}}`."
                 )
             )
+        service = getattr(self.bot, "entitlements", None)
+        tier = (
+            await service.tier_for(ctx.guild.id) if service is not None else Tier.FREE
+        )
+        if tier < Tier.PLUS:
+            data.pop("thumbnail", None)
+            data.pop("image", None)
         try:
             container_from_data(data)
         except Exception as e:
@@ -168,8 +235,9 @@ class Templates(Cog, emoji=1497265635183431770):
             )
 
         result = await self.bot.db.execute(
-            "UPDATE embed_templates SET data=$1 WHERE id=$2 AND guild_id=$3",
-            data,
+            "UPDATE embed_templates SET data=$1::jsonb, updated_at=NOW() "
+            "WHERE id=$2 AND guild_id=$3",
+            json.dumps(data),
             template_id,
             ctx.guild.id,
         )
@@ -236,8 +304,22 @@ class Templates(Cog, emoji=1497265635183431770):
         preview_vars = build_render_vars(
             guild=ctx.guild, user=ctx.author, channel=ctx.channel
         )
+        raw_data = row["data"]
+        for _ in range(2):
+            if isinstance(raw_data, (str, bytes, bytearray)):
+                try:
+                    raw_data = json.loads(raw_data)
+                except (TypeError, ValueError):
+                    raw_data = None
+                    break
+        if not isinstance(raw_data, dict):
+            return await ctx.send(
+                view=red_view(
+                    description=f"{self.bot.no} Template `#{template_id}` contains invalid data."
+                )
+            )
         try:
-            container = container_from_data(dict(row["data"]), render_vars=preview_vars)
+            container = container_from_data(raw_data, render_vars=preview_vars)
         except Exception as e:
             return await ctx.send(
                 view=red_view(

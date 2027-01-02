@@ -178,54 +178,13 @@ class Lucent(commands.Bot):
             shards_total=shards_total,
         )
 
-    async def on_tree_error(
-        self,
-        interaction: discord.Interaction,
-        error: discord.app_commands.AppCommandError,
-    ) -> None:
-        """Give clear, ephemeral feedback for failed application commands."""
-        if isinstance(error, discord.app_commands.NoPrivateMessage):
-            message = "This command can only be used in a server."
-        elif isinstance(error, discord.app_commands.MissingPermissions):
-            missing = ", ".join(p.replace("_", " ") for p in error.missing_permissions)
-            message = f"You need **{missing}** permission to use this command."
-        elif isinstance(error, discord.app_commands.BotMissingPermissions):
-            missing = ", ".join(p.replace("_", " ") for p in error.missing_permissions)
-            message = f"I'm missing the **{missing}** permission to do that."
-        elif isinstance(error, discord.app_commands.CommandOnCooldown):
-            message = (
-                f"That command is on cooldown. Try again in `{error.retry_after:.0f}s`."
-            )
-        elif isinstance(error, discord.app_commands.CommandInvokeError):
-            logger.error(
-                "Application command /%s failed",
-                interaction.command.name if interaction.command else "unknown",
-                exc_info=(
-                    type(error.original),
-                    error.original,
-                    error.original.__traceback__,
-                ),
-            )
-            message = "Something went wrong while running that command."
-        elif isinstance(error, commands.CheckFailure):
-            message = str(error) or "You cannot use this command here."
-        else:
-            message = str(error) or "That command could not be completed."
-
-        view = orange_view(description=f"{self.no} {message}")
-        try:
-            if interaction.response.is_done():
-                await interaction.followup.send(view=view)
-            else:
-                await interaction.response.send_message(view=view)
-        except discord.HTTPException:
-            pass
-
     def _attach_db(self, pool: Any) -> None:
         """Attach a newly connected DB pool to the bot and existing services/cogs."""
         self.db = pool
         if getattr(self, "entitlements", None) is not None:
             self.entitlements.pool = pool
+            if hasattr(self.entitlements, "invalidate"):
+                self.entitlements.invalidate()
 
         for attr in (
             "_lucent_moderation",
@@ -236,6 +195,8 @@ class Lucent(commands.Bot):
             service = getattr(self, attr, None)
             if service is not None:
                 service.db = pool
+                if hasattr(service, "invalidate"):
+                    service.invalidate()
                 moderation = getattr(service, "moderation", None)
                 if moderation is not None:
                     moderation.db = pool
@@ -244,15 +205,29 @@ class Lucent(commands.Bot):
         if protection is not None:
             protection.db = pool
             protection.entitlements = self.entitlements
+            if hasattr(protection, "invalidate"):
+                protection.invalidate()
 
-        workflow_runner = self.get_cog("WorkflowRunner")
-        if workflow_runner is not None:
-            repo = getattr(workflow_runner, "repo", None)
+        for cog_name in ("WorkflowRunner", "Workflows", "Setup"):
+            cog = self.get_cog(cog_name)
+            if cog is None:
+                continue
+            repo = getattr(cog, "repo", None)
             if repo is not None:
                 repo.pool = pool
-            engine = getattr(workflow_runner, "engine", None)
+            engine = getattr(cog, "engine", None)
             if engine is not None and getattr(engine, "repo", None) is not None:
                 engine.repo.pool = pool
+
+        guild_logs = self.get_cog("GuildLogs")
+        if guild_logs is not None and hasattr(guild_logs, "clear_config_cache"):
+            guild_logs.clear_config_cache()
+
+        for cog_name in ("RoleMenuEvents", "TicketInteractions"):
+            cog = self.get_cog(cog_name)
+            register = getattr(cog, "register_persistent_views", None)
+            if callable(register):
+                self.loop.create_task(register())
 
     async def _reconnect_db_loop(self) -> None:
         """Retry DB connection in the background when startup entered degraded mode."""
@@ -339,6 +314,10 @@ class Lucent(commands.Bot):
 
         if self._db_reconnect_task is not None and not self._db_reconnect_task.done():
             self._db_reconnect_task.cancel()
+            try:
+                await self._db_reconnect_task
+            except (asyncio.CancelledError, Exception):
+                pass
         self.logging_webhooks.clear()
         await super().close()
         if getattr(self, "session", None) is not None and not self.session.closed:
@@ -360,7 +339,7 @@ class Lucent(commands.Bot):
 
         try:
             webhooks = await channel.webhooks()
-        except discord.Forbidden:
+        except (discord.Forbidden, discord.HTTPException):
             return None
 
         for webhook in webhooks:
@@ -374,7 +353,7 @@ class Lucent(commands.Bot):
 
         try:
             webhook = await channel.create_webhook(name=webhook_name)
-        except discord.Forbidden:
+        except (discord.Forbidden, discord.HTTPException):
             return None
 
         self.logging_webhooks[channel.id] = webhook
@@ -401,7 +380,10 @@ class Lucent(commands.Bot):
         )
         webhook = await self.get_logging_webhook(channel)
         if webhook is None or self.user is None:
-            await channel.send(view=view, allowed_mentions=no_pings)
+            try:
+                await channel.send(view=view, allowed_mentions=no_pings)
+            except (discord.Forbidden, discord.HTTPException):
+                pass
             return
 
         try:
@@ -414,7 +396,10 @@ class Lucent(commands.Bot):
             )
         except (discord.Forbidden, discord.HTTPException):
             self.logging_webhooks.pop(channel.id, None)
-            await channel.send(view=view, allowed_mentions=no_pings)
+            try:
+                await channel.send(view=view, allowed_mentions=no_pings)
+            except (discord.Forbidden, discord.HTTPException):
+                pass
 
     async def on_command_error(self, ctx: Context, error: CommandError) -> None:
         if isinstance(error, commands.CommandNotFound):
@@ -450,6 +435,8 @@ class Lucent(commands.Bot):
             )
 
         elif isinstance(error, commands.BotMissingPermissions):
+            if not error.missing_permissions:
+                return
             if (
                 error.missing_permissions[0] == "send_messages"
                 and ctx.interaction is None
@@ -460,11 +447,14 @@ class Lucent(commands.Bot):
                     return None
 
             perm_name = " ".join(error.missing_permissions[0].split("_")).title()
-            await ctx.send(
-                view=red_view(
-                    description=f"{self.no} I'm missing the **{perm_name}** permission to do that."
+            try:
+                await ctx.send(
+                    view=red_view(
+                        description=f"{self.no} I'm missing the **{perm_name}** permission to do that."
+                    )
                 )
-            )
+            except discord.HTTPException:
+                pass
 
         elif isinstance(error, commands.MissingPermissions):
             perm_name = " ".join(error.missing_permissions[0].split("_")).title()
@@ -480,6 +470,20 @@ class Lucent(commands.Bot):
                     description=f"{self.no} This command is already running. You can only have `{error.number}` instance(s) active at once."
                 )
             )
+
+        elif isinstance(error, commands.MissingRequiredArgument):
+            if ctx.command is not None:
+                view = orange_view(
+                    title=f"{self.no} Missing Argument — {ctx.command.name}",
+                    description=(
+                        f"```\n{ctx.command.name} {ctx.command.signature}\n```\n"
+                        + (ctx.command.help or "No description available.")
+                        + "\n\n```\n<> Required  |  [] Optional\n```"
+                    ),
+                )
+
+                ctx.command.reset_cooldown(ctx)
+                await ctx.send(view=view)
 
         elif isinstance(
             error, (commands.ArgumentParsingError, commands.UserInputError)
@@ -510,20 +514,6 @@ class Lucent(commands.Bot):
                     description=f"{self.no} Something went wrong running that command. Please try again."
                 )
             )
-
-        elif isinstance(error, commands.MissingRequiredArgument):
-            if ctx.command is not None:
-                view = orange_view(
-                    title=f"{self.no} Missing Argument — {ctx.command.name}",
-                    description=(
-                        f"```\n{ctx.command.name} {ctx.command.signature}\n```\n"
-                        + (ctx.command.help or "No description available.")
-                        + "\n\n```\n<> Required  |  [] Optional\n```"
-                    ),
-                )
-
-                ctx.command.reset_cooldown(ctx)
-                await ctx.send(view=view)
 
         elif isinstance(error, commands.CommandOnCooldown):
             await ctx.send(

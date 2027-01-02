@@ -7,8 +7,10 @@ the interactive ``/help`` browser.
 
 from __future__ import annotations
 
+import asyncio
 import datetime
 import time
+import urllib.parse
 from io import BytesIO
 from typing import Any, Optional, Union
 from zoneinfo import ZoneInfo, available_timezones
@@ -19,6 +21,7 @@ from colorthief import ColorThief
 from discord import app_commands, ui
 from discord.ext import commands
 from discord.ext.commands import Context
+from PIL import Image
 
 from core.bot import Lucent
 from core.cog import Cog
@@ -41,6 +44,41 @@ from utils.container import (
 )
 
 _TZ_NAMES: list[str] | None = None
+_MAX_AVATAR_BYTES = 2 * 1024 * 1024
+_MAX_AVATAR_DIMENSION = 4096
+_MAX_AVATAR_PIXELS = 16_777_216
+_ALLOWED_AVATAR_FORMATS = frozenset({"PNG", "JPEG", "WEBP", "GIF"})
+
+
+def _extract_dominant_color(data: bytes) -> tuple[int, int, int] | None:
+    """Validate, downscale, and extract dominant RGB color off the event loop."""
+    if not data or len(data) > _MAX_AVATAR_BYTES:
+        return None
+    previous_max_pixels = Image.MAX_IMAGE_PIXELS
+    Image.MAX_IMAGE_PIXELS = _MAX_AVATAR_PIXELS
+    try:
+        with Image.open(BytesIO(data)) as img:
+            if img.format not in _ALLOWED_AVATAR_FORMATS:
+                return None
+            width, height = img.size
+            if (
+                width <= 0
+                or height <= 0
+                or width > _MAX_AVATAR_DIMENSION
+                or height > _MAX_AVATAR_DIMENSION
+                or width * height > _MAX_AVATAR_PIXELS
+            ):
+                return None
+            resized = img.convert("RGBA")
+            resized.thumbnail((128, 128))
+            buf = BytesIO()
+            resized.save(buf, format="PNG")
+            buf.seek(0)
+        return ColorThief(buf).get_color(quality=1)
+    except (OSError, ValueError, Image.DecompressionBombError):
+        return None
+    finally:
+        Image.MAX_IMAGE_PIXELS = previous_max_pixels
 
 _LIMIT_LABELS: dict[Limit, str] = {
     Limit.WORKFLOWS_ACTIVE: "active workflows",
@@ -447,22 +485,45 @@ class Utility(Cog, emoji=1268855253768339476):
     ):
         """Shows info about a user or yourself"""
         member = member or ctx.author
-        avatar_url = member.display_avatar.url
+        avatar_url = str(member.display_avatar.with_size(128).url)
         color_int = self.bot.color
         session = getattr(self.bot, "session", None)
         if session is not None:
             try:
-                async with session.get(
-                    avatar_url, timeout=aiohttp.ClientTimeout(total=5)
-                ) as response:
-                    if response.status == 200:
-                        image = BytesIO(await response.read())
-                        dominant_color = ColorThief(image).get_color(quality=1)
-                        color_int = (
-                            (dominant_color[0] << 16)
-                            | (dominant_color[1] << 8)
-                            | dominant_color[2]
+                parsed = urllib.parse.urlparse(avatar_url)
+                if parsed.scheme == "https" and parsed.hostname in {
+                    "cdn.discordapp.com",
+                    "media.discordapp.net",
+                }:
+                    async with session.get(
+                        avatar_url, timeout=aiohttp.ClientTimeout(total=5)
+                    ) as response:
+                        content_type = (
+                            response.headers.get("Content-Type", "")
+                            .split(";")[0]
+                            .strip()
+                            .lower()
                         )
+                        if response.status == 200 and content_type in {
+                            "image/png",
+                            "image/jpeg",
+                            "image/webp",
+                            "image/gif",
+                        }:
+                            chunks = bytearray()
+                            async for chunk in response.content.iter_chunked(65536):
+                                chunks.extend(chunk)
+                                if len(chunks) > _MAX_AVATAR_BYTES:
+                                    raise ValueError("Avatar image exceeds size limit")
+                            dominant_color = await asyncio.to_thread(
+                                _extract_dominant_color, bytes(chunks)
+                            )
+                            if dominant_color is not None:
+                                color_int = (
+                                    (dominant_color[0] << 16)
+                                    | (dominant_color[1] << 8)
+                                    | dominant_color[2]
+                                )
             except Exception:
                 pass
 

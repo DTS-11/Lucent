@@ -248,8 +248,17 @@ class ActionRegistry:
             return ActionResult(
                 index, "notify_staff", "skipped", "no permitted channel"
             )
+        safe_vars = dict(variables)
+        for untrusted_key in ("content", "message.content", "reason"):
+            if untrusted_key in safe_vars:
+                safe_vars[untrusted_key] = (
+                    safe_vars[untrusted_key]
+                    .replace("<@&", "<@\u200b&")
+                    .replace("@everyone", "@\u200beveryone")
+                    .replace("@here", "@\u200bhere")
+                )
         await channel.send(
-            view=normal_view(description=render(action["message"], variables)),
+            view=normal_view(description=render(action["message"], safe_vars)),
             allowed_mentions=discord.AllowedMentions(
                 roles=True, users=False, everyone=False
             ),
@@ -360,6 +369,7 @@ class ActionRegistry:
         action_name: str,
         *,
         content_key: str = "content",
+        workflow_id: int = 0,
     ) -> ActionResult:
         """Send a LayoutView containing optional normal text above a container."""
         channel = self._channel(ctx, action, embed_links=True)
@@ -374,7 +384,9 @@ class ActionRegistry:
         items.append(container)
         view = container_view(*items)
         if action.get("dedupe") and ctx.message is not None:
-            bot_msg_id = await self.repo.get_dedupe(ctx.guild.id, ctx.message.id)
+            bot_msg_id = await self.repo.get_dedupe(
+                ctx.guild.id, ctx.message.id, workflow_id=workflow_id
+            )
             if bot_msg_id:
                 try:
                     existing = await channel.fetch_message(bot_msg_id)
@@ -386,7 +398,9 @@ class ActionRegistry:
                     pass
         sent = await channel.send(view=view)
         if action.get("dedupe") and ctx.message is not None:
-            await self.repo.set_dedupe(ctx.guild.id, ctx.message.id, sent.id)
+            await self.repo.set_dedupe(
+                ctx.guild.id, ctx.message.id, sent.id, workflow_id=workflow_id
+            )
         return ActionResult(index, action_name, "success", str(sent.id))
 
     async def _action_send_embed(
@@ -398,7 +412,13 @@ class ActionRegistry:
         index: int,
     ) -> ActionResult:
         return await self._send_container_message(
-            action, ctx, variables, index, "send_embed", content_key="content"
+            action,
+            ctx,
+            variables,
+            index,
+            "send_embed",
+            content_key="content",
+            workflow_id=int(workflow.get("id") or 0),
         )
 
     async def _action_send_message_embed(
@@ -410,7 +430,13 @@ class ActionRegistry:
         index: int,
     ) -> ActionResult:
         return await self._send_container_message(
-            action, ctx, variables, index, "send_message_embed", content_key="message"
+            action,
+            ctx,
+            variables,
+            index,
+            "send_message_embed",
+            content_key="message",
+            workflow_id=int(workflow.get("id") or 0),
         )
 
     async def _action_log_channel(
@@ -493,22 +519,49 @@ class ActionRegistry:
             reason=f"Workflow ticket: {ctx.trigger_type}",
             invitable=False,
         )
-        await thread.add_user(member)
-        if self.repo.pool is not None:
-            await self.repo.pool.execute(
-                "INSERT INTO tickets (guild_id, thread_id, creator_id, subject) "
-                "VALUES ($1, $2, $3, $4) ON CONFLICT (thread_id) DO NOTHING",
-                ctx.guild.id,
-                thread.id,
-                member.id,
-                render(action.get("panel_name", "Support"), variables)[:200],
+        try:
+            await thread.add_user(member)
+            if self.repo.pool is not None:
+                await self.repo.pool.execute(
+                    "INSERT INTO tickets (guild_id, thread_id, creator_id, subject) "
+                    "VALUES ($1, $2, $3, $4) ON CONFLICT (thread_id) DO NOTHING",
+                    ctx.guild.id,
+                    thread.id,
+                    member.id,
+                    render(action.get("panel_name", "Support"), variables)[:200],
+                )
+        except Exception as exc:
+            try:
+                await thread.delete()
+            except discord.HTTPException:
+                pass
+            if (
+                type(exc).__name__ == "UniqueViolationError"
+                or getattr(exc, "sqlstate", None) == "23505"
+            ):
+                return ActionResult(index, "open_ticket", "skipped", "existing ticket")
+            raise
+        if hasattr(self.bot, "dispatch"):
+            self.bot.dispatch(
+                "ticket_created",
+                ctx.guild,
+                {
+                    "thread_id": thread.id,
+                    "channel_id": thread.id,
+                    "user_id": member.id,
+                    "creator_id": member.id,
+                    "panel_name": render(action.get("panel_name", "Support"), variables)[
+                        :200
+                    ],
+                },
             )
         content = member.mention
         support_role_id = action.get("support_role_id")
+        support_role = None
         if support_role_id:
-            role = ctx.guild.get_role(int(support_role_id))
-            if role is not None:
-                content += f" {role.mention}"
+            support_role = ctx.guild.get_role(int(support_role_id))
+            if support_role is not None:
+                content += f" {support_role.mention}"
         c = green_container(
             title=render(action.get("panel_name", "Support"), variables)[:256],
             description=(
@@ -519,7 +572,12 @@ class ActionRegistry:
         from utils.ui import TicketSettings
 
         await thread.send(
-            view=TicketSettings(thread.id, self.bot, container=c, header=content)
+            view=TicketSettings(thread.id, self.bot, container=c, header=content),
+            allowed_mentions=discord.AllowedMentions(
+                users=True,
+                roles=[support_role] if support_role is not None else False,
+                everyone=False,
+            ),
         )
         return ActionResult(index, "open_ticket", "success", str(thread.id))
 
@@ -538,24 +596,12 @@ class ActionRegistry:
         if target_id is None:
             return ActionResult(index, kind, "skipped", "no subject")
         action_type = str(action["action_type"])
-        me = self._me(ctx)
-        needed = {
-            "timeout": "moderate_members",
-            "kick": "kick_members",
-            "ban": "ban_members",
-            "unban": "ban_members",
-            "autoban": "ban_members",
-            "automod": "moderate_members",
-            "antialt": "moderate_members",
-        }.get(action_type)
-        if needed and (me is None or not getattr(me.guild_permissions, needed, False)):
-            return ActionResult(index, kind, "skipped", "missing permission")
         moderator_id = int(
             action.get("moderator_user_id") or getattr(self.bot.user, "id", 0)
         )
         reason = render(action.get("reason", "Workflow action"), variables)
         digest_source = (
-            f"{workflow.get('id', 0)}:{ctx.trigger_type}:{target_id}:{action_type}:"
+            f"{ctx.guild.id}:{workflow.get('id', 0)}:{ctx.trigger_type}:{target_id}:{action_type}:"
             f"{ctx.event_key or ctx.extra.get('event_digest', '')}"
         )
         idempotency_key = hashlib.sha256(digest_source.encode("utf-8")).hexdigest()[:32]
@@ -597,6 +643,8 @@ class ActionRegistry:
         if self.repo.pool is None:
             return ActionResult(index, kind, "skipped", "database unavailable")
         task_kind = str(action["kind"])
+        if task_kind not in ("workflow_schedule", "workflow_cooldown"):
+            return ActionResult(index, kind, "skipped", "disallowed task kind")
         if "run_at" in action:
             run_at = datetime.datetime.fromisoformat(
                 str(action["run_at"]).replace("Z", "+00:00")
@@ -610,12 +658,17 @@ class ActionRegistry:
         payload = dict(action.get("payload") or {})
         payload.update(
             {
+                "guild_id": ctx.guild.id,
                 "workflow_id": workflow.get("id"),
                 "definition_id": workflow.get("definition_id"),
                 "trigger_type": ctx.trigger_type,
                 "event_key": ctx.event_key,
             }
         )
+        if ctx.user_id is not None and "user_id" not in payload:
+            payload["user_id"] = ctx.user_id
+        if task_kind == "workflow_schedule":
+            payload["one_shot"] = True
         task_id = str(
             uuid.uuid5(
                 _TASK_NAMESPACE,
@@ -627,7 +680,11 @@ class ActionRegistry:
         )
         if created is None:
             return ActionResult(index, kind, "skipped", "duplicate task")
-        if task_kind == "workflow_schedule" and workflow.get("id") is not None:
+        if (
+            task_kind == "workflow_schedule"
+            and workflow.get("id") is not None
+            and workflow.get("trigger_type") == "schedule"
+        ):
             slot = str(payload.get("slot") or task_id)
             await self.repo.set_state(
                 int(workflow["id"]),

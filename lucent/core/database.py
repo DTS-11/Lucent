@@ -363,7 +363,15 @@ def _legacy_row_values(
         if (
             old in columns
             and new not in values
-            and new in {"log_channel_id", "log_modules", "owner_user_id", "tier"}
+            and new
+            in {
+                "log_channel_id",
+                "log_modules",
+                "owner_user_id",
+                "tier",
+                "source_message_id",
+                "bot_message_id",
+            }
         ):
             values[new] = values.pop(old, row[old])
     if archive in {"guild_logs", "logs_config"} and "log_modules" not in values:
@@ -550,6 +558,7 @@ async def _restore_legacy_data(pool: Any) -> None:
                 ("tickets", "id"),
                 ("workflow_definitions", "id"),
                 ("moderation_case_edits", "edit_id"),
+                ("wordlists", "id"),
             ):
                 sequence = await connection.fetchval(
                     "SELECT pg_get_serial_sequence($1, $2)", table, column

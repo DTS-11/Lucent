@@ -167,7 +167,7 @@ class SchedulerService:
                WHERE task_id=$1 AND status='pending'""",
             task_id,
         )
-        return result.endswith("1")
+        return result == "UPDATE 1"
 
     async def cancel_guild_tasks(
         self, guild_id: int, kinds: tuple[str, ...] | None = None
@@ -207,16 +207,30 @@ class SchedulerService:
         )
 
         for row in rows:
-            await self._run_claimed(dict(row))
+            try:
+                await self._run_claimed(dict(row))
+            except Exception:
+                logger.exception(
+                    "Unexpected failure handling claimed scheduled task %s",
+                    row.get("task_id"),
+                )
         return len(rows)
 
     async def _run_claimed(self, row: dict[str, Any]) -> None:
         if self.db is None:
             return
         task_id = row["task_id"]
-        payload = dict(row["payload"] or {})
-        payload["task_id"] = str(task_id)
+        payload: dict[str, Any] = {}
         try:
+            raw_payload = row.get("payload")
+            if isinstance(raw_payload, (str, bytes, bytearray)):
+                decoded = json.loads(raw_payload)
+                payload = decoded if isinstance(decoded, dict) else {}
+            elif isinstance(raw_payload, dict):
+                payload = dict(raw_payload)
+            if "guild_id" not in payload and row.get("guild_id") is not None:
+                payload["guild_id"] = row["guild_id"]
+            payload["task_id"] = str(task_id)
             success = await self._execute(row["kind"], payload)
         except Exception:
             logger.exception("Scheduled task %s (%s) failed", task_id, row["kind"])

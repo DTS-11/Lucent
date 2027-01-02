@@ -12,8 +12,10 @@ dependencies = [
     "colorthief>=0.2.1",
     "discord-py",
     "emojis",
+    "google-re2>=1.1.20261208",
     "humanfriendly",
     "jishaku",
+    "pillow>=13.1.0",
     "python-dotenv",
     "requests>=2.34.2",
 ]

@@ -181,12 +181,14 @@ def _usage_lines(tier: Tier, counts: dict[Limit, int]) -> str:
 class _ReasonModal(ui.Modal):
     def __init__(self, title: str, label: str, default: str = "") -> None:
         super().__init__(title=title[:45])
+        self.submitted = False
         self.value = ui.TextInput(
             label=label[:45], default=default[:100], max_length=100
         )
         self.add_item(self.value)
 
     async def on_submit(self, interaction: Interaction) -> None:
+        self.submitted = True
         await interaction.response.defer(ephemeral=True)
 
 
@@ -220,10 +222,11 @@ class AntiAltModal(ui.Modal, title="Anti-Alt settings"):
             )
             return
         guild = interaction.guild
+        role = guild.get_role(role_id) if (role_id and guild is not None) else None
         if (
             not 1 <= age <= 36500
             or level not in (1, 2, 3)
-            or (role_id and (guild is None or guild.get_role(role_id) is None))
+            or (role_id and role is None)
         ):
             await interaction.response.send_message(
                 view=red_view(
@@ -232,9 +235,42 @@ class AntiAltModal(ui.Modal, title="Anti-Alt settings"):
                 ephemeral=True,
             )
             return
-        config = await self.cog.protection.antialt(self.guild_id)
-        config.update(enabled=True, min_age=age, level=level, restricted_role=role_id)
-        await self.cog.protection.set_antialt(self.guild_id, config)
+        if role is not None and guild is not None:
+            if role.is_default() or role.managed:
+                await interaction.response.send_message(
+                    view=red_view(
+                        description=f"{self.cog.bot.no} {role.mention} cannot be used as the restricted role."
+                    ),
+                    ephemeral=True,
+                )
+                return
+            if (
+                isinstance(interaction.user, discord.Member)
+                and interaction.user.id != guild.owner_id
+                and role >= interaction.user.top_role
+            ):
+                await interaction.response.send_message(
+                    view=red_view(
+                        description=f"{self.cog.bot.no} {role.mention} is at or above your highest role."
+                    ),
+                    ephemeral=True,
+                )
+                return
+            if guild.me is not None and role >= guild.me.top_role:
+                await interaction.response.send_message(
+                    view=red_view(
+                        description=f"{self.cog.bot.no} {role.mention} is at or above my highest role."
+                    ),
+                    ephemeral=True,
+                )
+                return
+        await self.cog.protection.update(
+            self.guild_id,
+            "antialt",
+            lambda cfg: cfg.update(
+                enabled=True, min_age=age, level=level, restricted_role=role_id
+            ),
+        )
         await interaction.response.send_message(
             view=green_view(
                 description=f"{self.cog.bot.yes} Anti-Alt settings saved and enabled."
@@ -299,9 +335,13 @@ class ModuleSettingsModal(ui.Modal, title="Protection module settings"):
                 ephemeral=True,
             )
             return
-        config = await self.cog.protection.automod(self.guild_id)
-        config[self.module] = {**(config.get(self.module) or {}), **values}
-        await self.cog.protection.set_automod(self.guild_id, config)
+        await self.cog.protection.update(
+            self.guild_id,
+            "automod",
+            lambda cfg: cfg.__setitem__(
+                self.module, {**(cfg.get(self.module) or {}), **values}
+            ),
+        )
         await interaction.response.send_message(
             view=green_view(
                 description=f"{self.cog.bot.yes} Saved settings for `{self.module}`."
@@ -347,9 +387,11 @@ class ModerationDefaultsModal(ui.Modal, title="Moderation defaults"):
                 ephemeral=True,
             )
             return
-        config = await self.cog.protection.automod(self.guild_id)
-        config["warn_decay_days"] = days
-        await self.cog.protection.set_automod(self.guild_id, config)
+        await self.cog.protection.update(
+            self.guild_id,
+            "automod",
+            lambda cfg: cfg.__setitem__("warn_decay_days", days),
+        )
         await interaction.response.send_message(
             view=green_view(
                 description=f"{self.cog.bot.yes} Warning decay set to {days} days."
@@ -435,11 +477,17 @@ class WarningThresholdModal(ui.Modal, title="Add warning threshold"):
             entry["duration"] = duration
         if unban_days is not None:
             entry["unban_days"] = unban_days
-        config = await self.cog.protection.automod(self.guild_id)
-        config["thresholds"] = [
-            item for item in existing if int(item.get("warns", 0)) != warns
-        ] + [entry]
-        await self.cog.protection.set_automod(self.guild_id, config)
+        def mutate_thresholds(cfg: dict[str, Any]) -> None:
+            current = list(cfg.get("thresholds") or [])
+            cfg["thresholds"] = [
+                item
+                for item in current
+                if isinstance(item, dict) and int(item.get("warns", 0)) != warns
+            ] + [entry]
+
+        await self.cog.protection.update(
+            self.guild_id, "automod", mutate_thresholds
+        )
         await interaction.response.send_message(
             view=green_view(
                 description=f"{self.cog.bot.yes} Saved threshold: {warns} warns → {action}."
@@ -503,7 +551,7 @@ class TicketPanelModal(ui.Modal, title="Create ticket panel"):
                 ephemeral=True,
             )
             return
-        if not channel.permissions_for(guild.me).send_messages:
+        if guild.me is None or not channel.permissions_for(guild.me).send_messages:
             await interaction.response.send_message(
                 view=red_view(
                     description=f"{self.cog.bot.no} I need permission to send messages in that channel."
@@ -1083,7 +1131,8 @@ class SetupSafetyView(SetupView):
             entry = dict(cfg.get(module) or {})
             entry["enabled"] = not current
             cfg[module] = entry
-            cfg["enabled"] = True
+            if not current:
+                cfg["enabled"] = True
 
         await self.parent.cog.protection.update(self.parent.guild_id, "automod", mutate)
         state = "enabled" if not current else "disabled"
@@ -1097,12 +1146,19 @@ class SetupSafetyView(SetupView):
 
     async def toggle_automod(self, interaction: Interaction) -> None:
         await interaction.response.defer()
-        config = await self.parent.cog.protection.automod(self.parent.guild_id)
-        config["enabled"] = not bool(config.get("enabled"))
-        await self.parent.cog.protection.set_automod(self.parent.guild_id, config)
+        new_state: dict[str, bool] = {}
+
+        def mutate_toggle(cfg: dict[str, Any]) -> None:
+            next_val = not bool(cfg.get("enabled"))
+            cfg["enabled"] = next_val
+            new_state["enabled"] = next_val
+
+        await self.parent.cog.protection.update(
+            self.parent.guild_id, "automod", mutate_toggle
+        )
         self._set_layout(
             orange_container(
-                description=f"{self.parent.cog.bot.yes} AutoMod {'enabled' if config['enabled'] else 'disabled'}."
+                description=f"{self.parent.cog.bot.yes} AutoMod {'enabled' if new_state['enabled'] else 'disabled'}."
             ),
             *self._rows,
         )
@@ -1186,8 +1242,8 @@ class WorkflowTypeView(SetupView):
         self._set_layout(c, *self._rows)
 
     async def trigger(self, interaction: Interaction) -> None:
-        self.parent.workflow.trigger = self.trigger_select.values[0]
-        if self.parent.workflow.trigger == "role_update":
+        selected = self.trigger_select.values[0]
+        if selected == "role_update":
             modal = _ReasonModal(
                 "Role update trigger",
                 "Role ID,added or Role ID,removed",
@@ -1195,6 +1251,9 @@ class WorkflowTypeView(SetupView):
             )
             await interaction.response.send_modal(modal)
             await modal.wait()
+            if not getattr(modal, "submitted", True):
+                return
+            self.parent.workflow.trigger = selected
             self.parent.workflow.trigger_value = str(modal.value.value)
             if interaction.message is not None:
                 self._set_layout(
@@ -1203,6 +1262,7 @@ class WorkflowTypeView(SetupView):
                 )
                 await interaction.message.edit(view=self)
             return
+        self.parent.workflow.trigger = selected
         self._set_layout(
             self.parent.cog.workflow_container(self.parent.workflow),
             *self._rows,
@@ -1210,11 +1270,14 @@ class WorkflowTypeView(SetupView):
         await interaction.response.edit_message(view=self)
 
     async def condition(self, interaction: Interaction) -> None:
-        self.parent.workflow.condition = self.condition_select.values[0]
-        if self.parent.workflow.condition != "none":
+        selected = self.condition_select.values[0]
+        if selected != "none":
             modal = _ReasonModal("Condition value", "Value for this condition")
             await interaction.response.send_modal(modal)
             await modal.wait()
+            if not getattr(modal, "submitted", True):
+                return
+            self.parent.workflow.condition = selected
             self.parent.workflow.condition_value = str(modal.value.value)
             if interaction.message is not None:
                 self._set_layout(
@@ -1223,6 +1286,7 @@ class WorkflowTypeView(SetupView):
                 )
                 await interaction.message.edit(view=self)
         else:
+            self.parent.workflow.condition = selected
             self._set_layout(
                 self.parent.cog.workflow_container(self.parent.workflow),
                 *self._rows,
@@ -1230,7 +1294,7 @@ class WorkflowTypeView(SetupView):
             await interaction.response.edit_message(view=self)
 
     async def action(self, interaction: Interaction) -> None:
-        self.parent.workflow.action = self.action_select.values[0]
+        selected = self.action_select.values[0]
         modal = _ReasonModal(
             "Action value",
             "Message, minutes, or role ID",
@@ -1238,6 +1302,9 @@ class WorkflowTypeView(SetupView):
         )
         await interaction.response.send_modal(modal)
         await modal.wait()
+        if not getattr(modal, "submitted", True):
+            return
+        self.parent.workflow.action = selected
         self.parent.workflow.action_value = str(modal.value.value)
         if interaction.message is not None:
             self._set_layout(
@@ -1250,6 +1317,8 @@ class WorkflowTypeView(SetupView):
         modal = _ReasonModal("Workflow name", "Name", self.parent.workflow.name)
         await interaction.response.send_modal(modal)
         await modal.wait()
+        if not getattr(modal, "submitted", True):
+            return
         self.parent.workflow.name = str(modal.value.value) or "My workflow"
         if interaction.message is not None:
             self._set_layout(
@@ -1328,19 +1397,25 @@ class _ProtectionModuleSelect(ui.Select):
 
 
 def workflow_list_container(rows: list[dict[str, Any]]) -> ui.Container:
+    lines = [
+        f"`#{row['id']}` {'🟢' if row['enabled'] else '⚪'} **{row['name']}** · {row['trigger_type']}"
+        for row in rows[:20]
+    ]
+    if len(rows) > 20:
+        lines.append(
+            f"…and {len(rows) - 20} more (use `@Lucent workflow list` to see all)."
+        )
     return green_container(
         title="Manage workflows",
-        description="Select a workflow below to enable or disable it.",
-        fields=[
-            (
-                "Workflows",
-                "\n".join(
-                    f"`#{row['id']}` {'🟢' if row['enabled'] else '⚪'} **{row['name']}** · {row['trigger_type']}"
-                    for row in rows[:20]
-                )
-                or "No workflows configured.",
+        description=(
+            "Select a workflow below to enable or disable it."
+            + (
+                " Showing the first 25 workflows in the selector."
+                if len(rows) > 25
+                else ""
             )
-        ],
+        ),
+        fields=[("Workflows", "\n".join(lines) or "No workflows configured.")],
         timestamp=True,
     )
 
@@ -1389,9 +1464,20 @@ class _WorkflowSelect(ui.Select):
     async def callback(self, interaction: Interaction) -> None:
         row = self.rows[int(self.values[0])]
         await interaction.response.defer()
+        new_state = not row["enabled"]
+        if new_state:
+            try:
+                validate_supported_workflow(row, can_read_message_content=True)
+                if interaction.guild is not None:
+                    validate_guild_references(row, interaction.guild)
+            except WorkflowValidationError as exc:
+                return await interaction.followup.send(
+                    view=red_view(description=f"{self.hub.cog.bot.no} {exc}"),
+                    ephemeral=True,
+                )
         try:
             await self.hub.cog.repo.set_enabled_limited(
-                self.hub.cog.bot, self.hub.guild_id, int(row["id"]), not row["enabled"]
+                self.hub.cog.bot, self.hub.guild_id, int(row["id"]), new_state
             )
             await self.hub.cog.invalidate_workflows(self.hub.guild_id)
         except WorkflowValidationError as exc:

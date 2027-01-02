@@ -9,36 +9,43 @@ from __future__ import annotations
 
 import datetime
 import inspect
+import logging
 import re
 import time
+import unicodedata
 from collections import defaultdict
 from difflib import SequenceMatcher
 from typing import Any
-from urllib import parse
 
 import discord
 import emojis
 
 from core.bot import Lucent
 from core.cog import Cog
+from core.entitlements import Limit, Tier, limit_for_tier
 from services import get_logs, get_moderation, get_protection, get_scheduler
 from services.protection import (
     ALL_MODULES,
     CONTENT_MODULES,
     DEFAULT_ANTIALT,
     DEFAULT_THRESHOLD_SETTINGS,
+    PRO_ACTIONS,
     ProtectionService,
     module_defaults,
 )
 from utils.bad_words import BANNED_WORDS
 from utils.container import make_container, orange_container, red_container, red_view
 
+logger = logging.getLogger("bot.safety")
+_MAX_INVITE_CHECKS_PER_MESSAGE = 5
+_INVITE_CACHE_TTL_SECONDS = 300.0
+_BUCKET_PRUNE_THRESHOLD = 2000
+
 
 def _datetime_to_unix(t: datetime.datetime) -> int:
-    current_time = datetime.datetime.fromtimestamp(time.time())
-    return round(
-        round(time.time()) + (current_time - t.replace(tzinfo=None)).total_seconds()
-    )
+    if t.tzinfo is None:
+        t = t.replace(tzinfo=datetime.timezone.utc)
+    return int(t.timestamp())
 
 
 SCAM_PATTERNS = re.compile(
@@ -48,10 +55,31 @@ SCAM_PATTERNS = re.compile(
     re.IGNORECASE,
 )
 INVITE_REGEX = re.compile(
-    r"((http(s|):\/\/|)(discord)(\.(gg|io|me)\/|app\.com\/invite\/)([0-z]+))"
+    r"(?:https?://)?(?:www\.)?(?:discord\.(?:gg|io|me)|discord(?:app)?\.com/invite)/([A-Za-z0-9-]+)",
+    re.IGNORECASE,
 )
-ZALGO_REGEX = re.compile(r"%CC%", re.MULTILINE)
 CUSTOM_EMOJI_REGEX = re.compile(r"<a?:[^:]+:\d+>")
+
+
+def _matches_banned_word(text: str, word: str) -> bool:
+    needle = word.strip().lower()
+    if not needle:
+        return False
+    if needle.isascii() and re.fullmatch(r"[a-z0-9_ ]+", needle):
+        return bool(re.search(rf"(?<![a-z0-9_]){re.escape(needle)}(?![a-z0-9_])", text))
+    return needle in text
+
+
+def _has_zalgo(text: str, min_run: int = 4) -> bool:
+    run = 0
+    for ch in text:
+        if unicodedata.category(ch) == "Mn":
+            run += 1
+            if run >= min_run:
+                return True
+        else:
+            run = 0
+    return False
 
 
 def _has_mod_perms(m: discord.Message) -> bool:
@@ -149,15 +177,79 @@ class AntiAltsConfig(Cog):
             return
 
         config = await self._get_config(member.guild.id)
+        level = int(config.get("level") or DEFAULT_ANTIALT["level"])
+
+        # Check Level 2 rejoin escalation first in a single ordered handler
+        # so a first-time join can never race into both a kick and a ban.
+        if level == 2:
+            recent_kick = await self.moderation.recent_antialt_kick(
+                member.guild.id, member.id, hours=24
+            )
+            if recent_kick:
+                me = member.guild.me
+                if me is not None and me.guild_permissions.ban_members:
+                    try:
+                        await member.ban(
+                            reason="Lucent Anti-Alt: Rejoined after Level 2 kick",
+                            delete_message_days=0,
+                        )
+                    except discord.HTTPException:
+                        return
+                    await self.moderation.record_antialt(
+                        member.guild.id,
+                        member.id,
+                        getattr(self.bot.user, "id", 0),
+                        reason="Rejoined within 24 hours of an Anti-Alt kick",
+                        metadata={
+                            "action": "ban",
+                            "level": 2,
+                            "rejoin_ban": True,
+                            "previous_case_id": str(recent_kick["case_id"]),
+                        },
+                    )
+                    self.bot.dispatch(
+                        "moderation_event",
+                        member.guild,
+                        {
+                            "action_type": "antialt",
+                            "source": "antialt",
+                            "user_id": member.id,
+                            "action": "ban",
+                        },
+                    )
+                    await self._alert(
+                        member.guild,
+                        {
+                            "source": "antialt",
+                            "module": "rejoin_ban",
+                            "user_id": member.id,
+                            "action": "ban",
+                            "level": 2,
+                        },
+                    )
+                    logs_channel = await self._get_logs_channel(member.guild.id)
+                    if logs_channel:
+                        c = red_container(
+                            title="<:ban:1268874381648465920>  Rejoin Ban — Anti-Alt",
+                            description=(
+                                f"{member.mention} was previously **kicked** by Anti-Alt and attempted to rejoin.\n"
+                                f"They have been **permanently banned**."
+                            ),
+                            header=f"-# {member}",
+                            footer=f"User ID: {member.id}",
+                            timestamp=True,
+                        )
+                        await self.bot.send_log(logs_channel, container=c)
+                return
+
         age_days = _account_age_days(member)
         min_age = int(config.get("min_age") or DEFAULT_ANTIALT["min_age"])
         if age_days >= min_age:
             return
 
-        level = int(config.get("level") or DEFAULT_ANTIALT["level"])
         role_id = config.get("restricted_role")
         logs_channel = await self._get_logs_channel(member.guild.id)
-        restricted_role = member.guild.get_role(role_id) if role_id else None
+        restricted_role = member.guild.get_role(int(role_id)) if role_id else None
 
         account_created_unix = _datetime_to_unix(member.created_at)
         base_desc = (
@@ -170,6 +262,7 @@ class AntiAltsConfig(Cog):
 
         action_label = "Unknown"
         outcome = "failed"
+        me = member.guild.me
         try:
             if level == 1:
                 if restricted_role:
@@ -187,12 +280,12 @@ class AntiAltsConfig(Cog):
                     action_label = "TIMED OUT 24h (no restricted role configured)"
                     outcome = "timeout"
             elif level == 2:
-                if member.guild.me.guild_permissions.kick_members:
+                if me is not None and me.guild_permissions.kick_members:
                     await member.kick(reason="Lucent Anti-Alt: Account too new")
                     action_label = "KICKED"
                     outcome = "kick"
             elif level >= 3:
-                if member.guild.me.guild_permissions.ban_members:
+                if me is not None and me.guild_permissions.ban_members:
                     await member.ban(
                         reason="Lucent Anti-Alt: Account too new", delete_message_days=0
                     )
@@ -201,18 +294,29 @@ class AntiAltsConfig(Cog):
         except discord.HTTPException as exc:
             action_label = f"FAILED ({exc})"
 
-        await self.moderation.record_antialt(
-            member.guild.id,
-            member.id,
-            getattr(self.bot.user, "id", 0),
-            reason=f"Account age {age_days:.1f}d is below the {min_age}d minimum",
-            metadata={
-                "action": outcome,
-                "level": level,
-                "account_age_days": round(age_days, 2),
-                "min_age_days": min_age,
-            },
-        )
+        if outcome != "failed":
+            await self.moderation.record_antialt(
+                member.guild.id,
+                member.id,
+                getattr(self.bot.user, "id", 0),
+                reason=f"Account age {age_days:.1f}d is below the {min_age}d minimum",
+                metadata={
+                    "action": outcome,
+                    "level": level,
+                    "account_age_days": round(age_days, 2),
+                    "min_age_days": min_age,
+                },
+            )
+            self.bot.dispatch(
+                "moderation_event",
+                member.guild,
+                {
+                    "action_type": "antialt",
+                    "source": "antialt",
+                    "user_id": member.id,
+                    "action": outcome,
+                },
+            )
 
         await self._alert(
             member.guild,
@@ -236,79 +340,19 @@ class AntiAltsConfig(Cog):
             )
             await self.bot.send_log(logs_channel, container=c)
 
-    @Cog.listener(name="on_member_join")
-    async def antialt_ban_on_rejoin(self, member: discord.Member) -> None:
-        """Escalate a Level 2 anti-alt kick when the user rejoins within 24h."""
-
-        if member.bot or not await self._is_enabled(member.guild.id):
-            return
-        config = await self._get_config(member.guild.id)
-        if int(config.get("level") or 0) != 2:
-            return
-
-        recent_kick = await self.moderation.recent_antialt_kick(
-            member.guild.id, member.id, hours=24
-        )
-        if not recent_kick:
-            return
-
-        try:
-            await member.ban(
-                reason="Lucent Anti-Alt: Rejoined after Level 2 kick",
-                delete_message_days=0,
-            )
-        except discord.HTTPException:
-            return
-
-        await self.moderation.record_antialt(
-            member.guild.id,
-            member.id,
-            getattr(self.bot.user, "id", 0),
-            reason="Rejoined within 24 hours of an Anti-Alt kick",
-            metadata={
-                "action": "ban",
-                "level": 2,
-                "rejoin_ban": True,
-                "previous_case_id": str(recent_kick["case_id"]),
-            },
-        )
-        await self._alert(
-            member.guild,
-            {
-                "source": "antialt",
-                "module": "rejoin_ban",
-                "user_id": member.id,
-                "action": "ban",
-                "level": 2,
-            },
-        )
-
-        logs_channel = await self._get_logs_channel(member.guild.id)
-        if logs_channel:
-            c = red_container(
-                title="<:ban:1268874381648465920>  Rejoin Ban — Anti-Alt",
-                description=(
-                    f"{member.mention} was previously **kicked** by Anti-Alt and attempted to rejoin.\n"
-                    f"They have been **permanently banned**."
-                ),
-                header=f"-# {member}",
-                footer=f"User ID: {member.id}",
-                timestamp=True,
-            )
-            await self.bot.send_log(logs_channel, container=c)
-
 
 class AutoModConfig(Cog):
     """AutoMod event listener and enforcement engine."""
 
-    _spam_buckets: dict[int, dict[int, list[float]]] = defaultdict(
-        lambda: defaultdict(list)
-    )
-    _join_buckets: dict[int, list[float]] = defaultdict(list)
-    _raid_locked: dict[int, float] = {}
-
     def __init__(self, bot: Lucent):
         self.bot = bot
+        self._spam_buckets: dict[int, dict[int, list[float]]] = defaultdict(
+            lambda: defaultdict(list)
+        )
+        self._join_buckets: dict[int, list[float]] = defaultdict(list)
+        self._raid_locked: dict[int, float] = {}
+        self._invite_cache: dict[str, tuple[int | None, float]] = {}
+        self._staff_cache: dict[int, tuple[float, list[tuple[int, str, str]]]] = {}
         self.protection: ProtectionService = get_protection(bot)
         self.logs = get_logs(bot)
         self.moderation = get_moderation(bot)
@@ -316,15 +360,64 @@ class AutoModConfig(Cog):
         self._mentions = bot.allowed_mentions
         self.scheduler.start()
 
+    def clear_config_cache(self, guild_id: int | None = None) -> None:
+        self.protection.invalidate(guild_id)
+        self.logs.invalidate(guild_id)
+        if guild_id is None:
+            self._spam_buckets.clear()
+            self._join_buckets.clear()
+            self._raid_locked.clear()
+            self._invite_cache.clear()
+            self._staff_cache.clear()
+        else:
+            self._spam_buckets.pop(guild_id, None)
+            self._join_buckets.pop(guild_id, None)
+            self._raid_locked.pop(guild_id, None)
+            self._staff_cache.pop(guild_id, None)
+
+    @Cog.listener()
+    async def on_member_update(
+        self, before: discord.Member, after: discord.Member
+    ) -> None:
+        if before.display_name != after.display_name or before.roles != after.roles:
+            self._staff_cache.pop(after.guild.id, None)
+
+    @Cog.listener()
+    async def on_guild_role_update(
+        self, before: discord.Role, after: discord.Role
+    ) -> None:
+        if before.permissions != after.permissions:
+            self._staff_cache.pop(after.guild.id, None)
+
+    def _staff_names(self, guild: discord.Guild) -> list[tuple[int, str, str]]:
+        now = time.monotonic()
+        cached = self._staff_cache.get(guild.id)
+        if cached is not None and cached[0] > now:
+            return cached[1]
+        seen: set[int] = set()
+        staff: list[tuple[int, str, str]] = []
+        owner_id = guild.owner_id
+        for other in guild.members:
+            if other.id in seen:
+                continue
+            if other.id != owner_id and not any(
+                r.permissions.kick_members
+                or r.permissions.ban_members
+                or r.permissions.administrator
+                or r.permissions.manage_guild
+                for r in other.roles
+            ):
+                continue
+            seen.add(other.id)
+            staff.append((other.id, other.display_name.lower(), str(other)))
+        self._staff_cache[guild.id] = (now + 30.0, staff)
+        return staff
+
     async def cog_unload(self) -> None:
         self.scheduler.stop()
 
     async def _alert(self, guild: discord.Guild, payload: dict[str, Any]) -> None:
         self.bot.dispatch("safety_alert", guild, payload)
-
-    def clear_config_cache(self, guild_id: int | None = None) -> None:
-        self.protection.invalidate(guild_id)
-        self.logs.invalidate(guild_id)
 
     # Compatibility wrappers: other cogs still call these by name.
     async def _get_logs_channel(self, guild_id: int) -> discord.TextChannel | None:
@@ -418,15 +511,25 @@ class AutoModConfig(Cog):
         thresholds = await self._get_thresholds(guild_id)
         if not thresholds:
             return
+        tier = await self.protection.tier_for(guild_id)
+        threshold_cap = limit_for_tier(Limit.AUTOMOD_THRESHOLDS, tier)
+        if threshold_cap is not None:
+            thresholds = thresholds[:threshold_cap]
+        decay_days = (
+            await self.protection.warn_decay_days(guild_id) if tier >= Tier.PRO else 0
+        )
         if warn_count is None:
             warn_count = await self.moderation.warn_count(
                 guild_id,
                 user_id,
-                decay_days=await self.protection.warn_decay_days(guild_id),
+                decay_days=decay_days,
             )
 
         action_cfg: dict[str, Any] | None = None
         for threshold in thresholds:
+            action_name = str(threshold.get("action", "none"))
+            if tier < Tier.PRO and action_name in PRO_ACTIONS:
+                continue
             if warn_count >= int(threshold.get("warns", 0)):
                 action_cfg = threshold
         if action_cfg is None:
@@ -454,19 +557,24 @@ class AutoModConfig(Cog):
             "warn_count": warn_count,
         }
 
+        me = guild.me
+        if me is None:
+            return
         try:
             if action == "timeout":
-                until = discord.utils.utcnow() + datetime.timedelta(
-                    seconds=duration_secs
-                )
-                await member.timeout(until, reason=reason)
-                action_type, duration, executed = "timeout", duration_secs, True
+                if me.guild_permissions.moderate_members:
+                    capped_secs = min(max(1, duration_secs), 28 * 86400)
+                    until = discord.utils.utcnow() + datetime.timedelta(
+                        seconds=capped_secs
+                    )
+                    await member.timeout(until, reason=reason)
+                    action_type, duration, executed = "timeout", capped_secs, True
             elif action == "kick":
-                if guild.me.guild_permissions.kick_members:
+                if me.guild_permissions.kick_members:
                     await member.kick(reason=reason)
                     action_type, executed = "kick", True
             elif action == "ban":
-                if guild.me.guild_permissions.ban_members:
+                if me.guild_permissions.ban_members:
                     await member.ban(reason=reason, delete_message_days=0)
                     action_type, executed = "ban", True
             elif action == "tempban":
@@ -477,7 +585,7 @@ class AutoModConfig(Cog):
                         or DEFAULT_THRESHOLD_SETTINGS["unban_days"]
                     ),
                 )
-                if guild.me.guild_permissions.ban_members:
+                if me.guild_permissions.ban_members:
                     await member.ban(reason=reason, delete_message_days=0)
                     action_type, duration, executed = (
                         "autoban",
@@ -492,14 +600,20 @@ class AutoModConfig(Cog):
                         source="automod",
                     )
             elif action in ("role_add", "role_remove"):
-                role = guild.get_role(int(action_cfg.get("role_id") or 0))
-                if role is not None:
-                    if action == "role_add":
-                        await member.add_roles(role, reason=reason)
-                    else:
-                        await member.remove_roles(role, reason=reason)
-                    metadata["role_id"] = role.id
-                    executed = True
+                if me.guild_permissions.manage_roles:
+                    role = guild.get_role(int(action_cfg.get("role_id") or 0))
+                    if (
+                        role is not None
+                        and not role.is_default()
+                        and not role.managed
+                        and role < me.top_role
+                    ):
+                        if action == "role_add":
+                            await member.add_roles(role, reason=reason)
+                        else:
+                            await member.remove_roles(role, reason=reason)
+                        metadata["role_id"] = role.id
+                        executed = True
         except discord.HTTPException:
             pass
 
@@ -558,8 +672,9 @@ class AutoModConfig(Cog):
             ],
         )
 
-    @Cog.listener()
-    async def on_message(self, msg: discord.Message) -> None:
+    async def _evaluate_message(
+        self, msg: discord.Message, *, content_only: bool = False
+    ) -> None:
         if msg.author.bot or not msg.guild or _has_mod_perms(msg):
             return
         if not await self._is_enabled(msg.guild.id):
@@ -580,8 +695,12 @@ class AutoModConfig(Cog):
         for module, settings in await self.protection.detect_rules(
             msg.guild.id,
             msg.channel.id,
-            can_read_message_content=True,
+            can_read_message_content=bool(
+                getattr(self.bot, "can_read_message_content", True)
+            ),
         ):
+            if content_only and module not in CONTENT_MODULES:
+                continue
             handler = handlers.get(module)
             if handler is None:
                 continue
@@ -589,9 +708,28 @@ class AutoModConfig(Cog):
                 continue
             if not await self._module_allowed(msg.guild.id, module):
                 continue
-            if await handler(msg, settings):
+            try:
+                triggered = await handler(msg, settings)
+            except Exception:
+                logger.exception(
+                    "AutoMod module %s failed in guild %s", module, msg.guild.id
+                )
+                continue
+            if triggered:
                 await self._issue_automod_warn(msg, module)
                 return
+
+    @Cog.listener()
+    async def on_message(self, msg: discord.Message) -> None:
+        await self._evaluate_message(msg, content_only=False)
+
+    @Cog.listener()
+    async def on_message_edit(
+        self, before: discord.Message, after: discord.Message
+    ) -> None:
+        if getattr(before, "content", None) == getattr(after, "content", None):
+            return
+        await self._evaluate_message(after, content_only=True)
 
     async def _issue_automod_warn(self, msg: discord.Message, module: str) -> None:
         """Create an automod case, log it and re-check warn thresholds."""
@@ -606,10 +744,14 @@ class AutoModConfig(Cog):
             reason=reason,
             metadata={"module": module, "channel_id": msg.channel.id},
         )
+        tier = await self.protection.tier_for(msg.guild.id)
+        decay_days = (
+            await self.protection.warn_decay_days(msg.guild.id) if tier >= Tier.PRO else 0
+        )
         warn_count = await self.moderation.warn_count(
             msg.guild.id,
             msg.author.id,
-            decay_days=await self.protection.warn_decay_days(msg.guild.id),
+            decay_days=decay_days,
         )
         text = getattr(msg, "content", "") or ""
         preview = text[:300] + "…" if len(text) > 300 else text
@@ -665,7 +807,7 @@ class AutoModConfig(Cog):
         for word in (*BANNED_WORDS, *custom_words):
             if not isinstance(word, str) or not word.strip():
                 continue
-            if word.strip().lower() in content:
+            if _matches_banned_word(content, word):
                 await self._delete(msg)
                 await self._send(
                     msg.channel, f"{msg.author.mention} Watch your language."
@@ -707,6 +849,15 @@ class AutoModConfig(Cog):
         now = time.monotonic()
         bucket[:] = [t for t in bucket if now - t < window]
         bucket.append(now)
+        if sum(len(u) for u in self._spam_buckets.values()) > _BUCKET_PRUNE_THRESHOLD:
+            cutoff = now - max(window, 60)
+            for gid in list(self._spam_buckets):
+                users = self._spam_buckets[gid]
+                for uid in list(users):
+                    if not users[uid] or users[uid][-1] < cutoff:
+                        users.pop(uid, None)
+                if not users:
+                    self._spam_buckets.pop(gid, None)
         if len(bucket) >= threshold:
             bucket.clear()
 
@@ -732,20 +883,56 @@ class AutoModConfig(Cog):
             return True
         return False
 
+    @staticmethod
+    def _normalize_invite_code(raw: str) -> str:
+        value = raw.strip().lower()
+        match = INVITE_REGEX.search(value)
+        if match:
+            return match.group(1).lower()
+        return value.strip("/")
+
     async def _invites(self, msg: discord.Message, cfg: dict[str, Any]) -> bool:
-        whitelist: list[str] = list(cfg.get("whitelist") or [])
+        raw_whitelist = cfg.get("whitelist") or []
+        whitelist = {
+            self._normalize_invite_code(w)
+            for w in raw_whitelist
+            if isinstance(w, str) and w.strip()
+        }
         matches = INVITE_REGEX.findall(msg.content)
         if not matches or not msg.guild:
             return False
-        for match in matches:
-            code = match[-1]
-            if any(code in w or w in code for w in whitelist):
+        now = time.monotonic()
+        if len(self._invite_cache) > _BUCKET_PRUNE_THRESHOLD:
+            self._invite_cache = {
+                k: v for k, v in self._invite_cache.items() if v[1] > now
+            }
+        checked = 0
+        for code in dict.fromkeys(c.lower() for c in matches):
+            if code in whitelist:
                 continue
-            try:
-                invite = await self.bot.fetch_invite(code)
-            except discord.NotFound:
-                continue
-            if invite.guild and invite.guild.id != msg.guild.id:
+            cached = self._invite_cache.get(code)
+            if cached is not None and cached[1] > now:
+                invite_guild_id = cached[0]
+            else:
+                if checked >= _MAX_INVITE_CHECKS_PER_MESSAGE:
+                    await self._delete(msg)
+                    await self._send(
+                        msg.channel,
+                        f"{msg.author.mention} External invite links are not allowed.",
+                    )
+                    return True
+                checked += 1
+                try:
+                    invite = await self.bot.fetch_invite(code)
+                except (discord.NotFound, discord.HTTPException):
+                    self._invite_cache[code] = (None, now + 60.0)
+                    continue
+                invite_guild_id = invite.guild.id if invite.guild else None
+                self._invite_cache[code] = (
+                    invite_guild_id,
+                    now + _INVITE_CACHE_TTL_SECONDS,
+                )
+            if invite_guild_id is not None and invite_guild_id != msg.guild.id:
                 await self._delete(msg)
                 await self._send(
                     msg.channel,
@@ -774,7 +961,7 @@ class AutoModConfig(Cog):
         return False
 
     async def _zalgo_text(self, msg: discord.Message, cfg: dict[str, Any]) -> bool:
-        if ZALGO_REGEX.search(parse.quote(msg.content.encode("utf-8"))):
+        if _has_zalgo(msg.content):
             await self._delete(msg)
             await self._send(
                 msg.channel,
@@ -811,10 +998,19 @@ class AutoModConfig(Cog):
         if member.bot or not await self._is_enabled(member.guild.id):
             return
         cfg = await self._get_config(member.guild.id)
-        await self.protection.detect_rules(member.guild.id)
-        await self._check_username_filter(member, cfg)
-        await self._check_default_avatar(member, cfg)
-        await self._track_join_rate(member, cfg)
+        for check_name, check in (
+            ("username_filter", self._check_username_filter),
+            ("default_avatar", self._check_default_avatar),
+            ("join_rate", self._track_join_rate),
+        ):
+            try:
+                await check(member, cfg)
+            except Exception:
+                logger.exception(
+                    "AutoMod join check %s failed in guild %s",
+                    check_name,
+                    member.guild.id,
+                )
 
     async def _check_username_filter(
         self, member: discord.Member, cfg: dict[str, Any]
@@ -830,7 +1026,7 @@ class AutoModConfig(Cog):
         for word in words:
             if not isinstance(word, str) or not word.strip():
                 continue
-            if word.strip().lower() in name:
+            if _matches_banned_word(name, word):
                 reason = "AutoMod: Banned word in username"
                 try:
                     await member.kick(reason=reason)
@@ -854,17 +1050,14 @@ class AutoModConfig(Cog):
         if not _setting("username_filter", settings, "impersonation_check"):
             return
         similarity_limit = float(_setting("username_filter", settings, "similarity"))
-        for other in member.guild.members:
-            if other == member:
+        candidate = member.display_name.lower()
+        for other_id, other_lower, other_label in self._staff_names(member.guild):
+            if other_id == member.id:
                 continue
-            if not any(
-                r.permissions.kick_members or r.permissions.manage_guild
-                for r in other.roles
-            ):
+            matcher = SequenceMatcher(None, candidate, other_lower)
+            if matcher.quick_ratio() < similarity_limit:
                 continue
-            similarity = SequenceMatcher(
-                None, member.display_name.lower(), other.display_name.lower()
-            ).ratio()
+            similarity = matcher.ratio()
             if similarity >= similarity_limit:
                 reason = "AutoMod: Possible staff impersonation"
                 try:
@@ -883,7 +1076,7 @@ class AutoModConfig(Cog):
                     title="Impersonation Detected — Kicked",
                     description=(
                         f"{member.mention} has a suspiciously similar name to "
-                        f"staff member **{discord.utils.escape_markdown(str(other))}** "
+                        f"staff member **{discord.utils.escape_markdown(other_label)}** "
                         f"(similarity `{similarity:.0%}`)."
                     ),
                     member=member,
@@ -915,7 +1108,12 @@ class AutoModConfig(Cog):
             else:
                 antialt = await self.protection.antialt(member.guild.id)
                 role_id = antialt.get("restricted_role")
-                role = member.guild.get_role(role_id) if role_id else None
+                role = None
+                if role_id is not None:
+                    try:
+                        role = member.guild.get_role(int(role_id))
+                    except (TypeError, ValueError):
+                        role = None
                 if role is not None:
                     await member.add_roles(role, reason=reason)
                 else:

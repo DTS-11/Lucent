@@ -77,7 +77,7 @@
 | Role menu selection limits & role gates (`max_selections`, `required_role_id`) | — | — | ✅ |
 | `join_rate` raid protection, `lockdown_minutes` & server-wide lockdown (`@Lucent lock server`) | — | — | ✅ |
 | AutoMod warn decay (`@Lucent automod decay <days>`) | — | — | ✅ |
-| Temporary bans (`@Lucent tempban`) & server insights (`@Lucent insights`) | — | — | ✅ |
+| Temporary bans via AutoMod warn thresholds & server insights (`@Lucent insights`) | — | — | ✅ |
 
 ### Tier-exclusive features
 
@@ -92,21 +92,21 @@
 - **Pro (`$15/month`):**
   - **Workflows:** Unlimited active workflows (up to 20 actions each), role actions (`add_role`, `remove_role`), and workflow history (`@Lucent workflow history`).
   - **Protection & AutoMod:** `join_rate` raid detection & `lockdown_minutes`, server-wide lockdown (`@Lucent lock server`), warn decay (`@Lucent automod decay <days>`), and `tempban` / `role_add` / `role_remove` threshold actions.
-  - **Moderation, Role Menus & Analytics:** Up to 250 tags, 100 role menus with `max_selections` & `required_role_id`, `@Lucent tempban`, and server insights/analytics (`@Lucent insights`).
+  - **Moderation, Role Menus & Analytics:** Up to 250 tags, 100 role menus with `max_selections` & `required_role_id`, and server insights/analytics (`@Lucent insights`).
 
-Workflow execution logs/history are not shipped yet; they are reserved for the Pro tier when implemented. Content-dependent scanners and workflow features are unavailable on every tier until Message Content Intent access exists; see below.
+Workflow execution history (`@Lucent workflow history`) is available on Pro. Content-dependent AutoMod scanners and workflow features automatically activate only when Discord's privileged Message Content Intent is enabled for the bot token; see below.
 
-Use `@Lucent premium` to check the tier enabled for your server. Upgrade at [lucentbot.app/premium](https://lucentbot.app/premium).
+Use `@Lucent premium` (mention-prefix command) to check the tier enabled for your server. Upgrade at [trylucentbot.vercel.app/pricing](https://trylucentbot.vercel.app/pricing) (configurable via `UPGRADE_URL`).
 
-Entitlements are database-driven from the subscription record; no Polar product IDs or webhook IDs are stored in code. In Polar, rename the paid products/prices to **Plus — $7/month** and **Pro — $15/month**. Keep the stored tier values `0`/`1`/`2`: the former Basic plan was tier `1` and maps directly to Plus (tier `1`) with no database migration. See [POLAR.md](POLAR.md) for the full billing-side checklist.
+Entitlements are database-driven from the subscription record; no Polar product IDs or webhook IDs are stored in code in the bot. The companion dashboard exposes `/api/webhooks/polar` to verify Standard Webhooks signatures and sync subscription state transactionally. In Polar, name the paid products/prices **Plus — $7/month** and **Pro — $15/month**. Keep the stored tier values `0`/`1`/`2`: the former Basic plan was tier `1` and maps directly to Plus (tier `1`) with no database migration. See [POLAR.md](POLAR.md) for the full billing-side checklist.
 
 ## • Message Content Intent
 
-- ⛔ Lucent does not have Discord's privileged Message Content Intent.
-- 🚫 Content-dependent AutoMod scanners (`banned_words`, `all_caps`, `invites`, `emoji_spam`, `zalgo_text`, `scam_links`, `newline_spam`, `repeated_chars`) are unavailable/future.
-- 🚫 Content workflow features are unavailable/future: `message_create` text matching, `contains_text`/`contains_link`, `{content}` placeholders, and `send_embed.from_message`.
-- ✅ Metadata-based modules still work: `message_spam`, `mass_mentions`, `username_filter`, `default_avatar`, and `join_rate`.
-- ✅ Mention commands (`@Lucent ...`) and interactions work without the intent.
+- Lucent's runtime requests Discord's privileged Message Content Intent and checks at startup whether Discord granted it.
+- **When enabled on the bot application:** content-dependent AutoMod scanners (`banned_words`, `all_caps`, `invites`, `emoji_spam`, `zalgo_text`, `scam_links`, `newline_spam`, `repeated_chars`) and content workflow features (`message_create`/`message_edit` text matching, `contains_text`/`contains_link`, `{content}` placeholders, and `send_embed.from_message`) run automatically.
+- **When unavailable (e.g., unapproved/test apps):** those content-dependent features are automatically skipped at runtime rather than running with empty message bodies.
+- Metadata-based modules always work without Message Content Intent: `message_spam`, `mass_mentions`, `username_filter`, `default_avatar`, and `join_rate`.
+- Mention commands (`@Lucent ...`) and interactions always work without the intent.
 
 ## • Run locally
 

@@ -103,15 +103,22 @@ class Paginator(ui.LayoutView):
         await self.update_message(interaction)
 
     async def _back(self, interaction: Interaction):
-        self.current -= 1
+        self.current = max(0, self.current - 1)
         await self.update_message(interaction)
 
     async def _delete(self, interaction: Interaction):
+        try:
+            await interaction.response.defer()
+        except discord.HTTPException:
+            pass
         if interaction.message is not None:
-            await interaction.message.delete()
+            try:
+                await interaction.message.delete()
+            except discord.HTTPException:
+                pass
 
     async def _next(self, interaction: Interaction):
-        self.current += 1
+        self.current = min(len(self.containers) - 1, self.current + 1)
         await self.update_message(interaction)
 
     async def _last(self, interaction: Interaction):
@@ -209,6 +216,8 @@ class TicketView(ui.LayoutView):
                 ephemeral=True,
             )
 
+        await interaction.response.defer(ephemeral=True)
+
         panel = None
         if self.bot.db and interaction.message:
             panel = await self.bot.db.fetchrow(
@@ -216,8 +225,15 @@ class TicketView(ui.LayoutView):
                 interaction.message.id,
                 interaction.guild.id,
             )
-            if panel and not panel["enabled"]:
-                return await interaction.response.send_message(
+            if panel is None:
+                return await interaction.followup.send(
+                    view=red_view(
+                        description=f"{self.bot.no} This ticket panel is no longer active."
+                    ),
+                    ephemeral=True,
+                )
+            if not panel["enabled"]:
+                return await interaction.followup.send(
                     view=red_view(
                         description=f"{self.bot.no} This ticket panel is currently disabled."
                     ),
@@ -239,7 +255,7 @@ class TicketView(ui.LayoutView):
             mention = (
                 existing_thread.mention if existing_thread else "an existing thread"
             )
-            return await interaction.response.send_message(
+            return await interaction.followup.send(
                 view=red_view(
                     description=f"{self.bot.no} You already have an open ticket: {mention}"
                 ),
@@ -247,41 +263,6 @@ class TicketView(ui.LayoutView):
             )
 
         if isinstance(interaction.channel, discord.TextChannel):
-            thread = await interaction.channel.create_thread(
-                name=f"ticket-{interaction.user}",
-                reason=f"Ticket created by {interaction.user}",
-                invitable=False,  # type: ignore
-            )
-            await thread.add_user(interaction.user)
-
-            if self.bot.db:
-                inserted = await self.bot.db.execute(
-                    "INSERT INTO tickets (guild_id, thread_id, panel_id, creator_id) "
-                    "VALUES ($1, $2, $3, $4) "
-                    "ON CONFLICT (guild_id, creator_id) WHERE status='open' DO NOTHING",
-                    interaction.guild.id,
-                    thread.id,
-                    panel["id"] if panel else None,
-                    interaction.user.id,
-                )
-                if _rowcount(inserted) == 0:
-                    # Another path (e.g. TicketService) won the race. Keep the
-                    # durable ticket authoritative and discard our new thread.
-                    try:
-                        await thread.delete()
-                    except discord.HTTPException:
-                        pass
-                    return await interaction.response.send_message(
-                        view=red_view(
-                            description=f"{self.bot.no} You already have an open ticket."
-                        ),
-                        ephemeral=True,
-                    )
-
-            support_role = None
-            if panel and panel["support_role_id"]:
-                support_role = interaction.guild.get_role(panel["support_role_id"])
-
             tvars = build_render_vars(guild=interaction.guild, user=interaction.user)
             fallback_container = make_container(
                 title="Ticket Opened",
@@ -295,10 +276,53 @@ class TicketView(ui.LayoutView):
             )
             if panel and panel.get("template_id"):
                 container = await resolve_template_container(
-                    self.bot.db, panel["template_id"], fallback_container, **tvars
+                    self.bot.db,
+                    panel["template_id"],
+                    fallback_container,
+                    guild_id=interaction.guild.id,
+                    **tvars,
                 )
             else:
                 container = fallback_container
+
+            thread = await interaction.channel.create_thread(
+                name=f"ticket-{interaction.user}"[:100],
+                reason=f"Ticket created by {interaction.user}",
+                invitable=False,  # type: ignore
+            )
+            try:
+                await thread.add_user(interaction.user)
+                if self.bot.db:
+                    inserted = await self.bot.db.execute(
+                        "INSERT INTO tickets (guild_id, thread_id, panel_id, creator_id) "
+                        "VALUES ($1, $2, $3, $4) "
+                        "ON CONFLICT (guild_id, creator_id) WHERE status='open' DO NOTHING",
+                        interaction.guild.id,
+                        thread.id,
+                        panel["id"] if panel else None,
+                        interaction.user.id,
+                    )
+                    if _rowcount(inserted) == 0:
+                        try:
+                            await thread.delete()
+                        except discord.HTTPException:
+                            pass
+                        return await interaction.followup.send(
+                            view=red_view(
+                                description=f"{self.bot.no} You already have an open ticket."
+                            ),
+                            ephemeral=True,
+                        )
+            except Exception:
+                try:
+                    await thread.delete()
+                except discord.HTTPException:
+                    pass
+                raise
+
+            support_role = None
+            if panel and panel["support_role_id"]:
+                support_role = interaction.guild.get_role(panel["support_role_id"])
 
             mention_text = interaction.user.mention
             if support_role:
@@ -310,11 +334,27 @@ class TicketView(ui.LayoutView):
                     self.bot,
                     container=container,
                     header=mention_text,
-                )
+                ),
+                allowed_mentions=discord.AllowedMentions(
+                    users=True,
+                    roles=[support_role] if support_role else False,
+                    everyone=False,
+                ),
             )
             self.thread_id = thread.id
+            self.bot.dispatch(
+                "ticket_created",
+                interaction.guild,
+                {
+                    "thread_id": thread.id,
+                    "channel_id": thread.id,
+                    "user_id": interaction.user.id,
+                    "creator_id": interaction.user.id,
+                    "panel_id": panel["id"] if panel else None,
+                },
+            )
 
-            await interaction.response.send_message(
+            await interaction.followup.send(
                 view=green_view(
                     description=f"{self.bot.yes} Your ticket has been created: {thread.mention}"
                 ),
@@ -380,8 +420,25 @@ class TicketSettings(ui.LayoutView):
 
         thread_id = interaction.channel_id or self.thread_id
         thread = interaction.guild.get_thread(thread_id)
+        if thread is None:
+            try:
+                fetched = await interaction.guild.fetch_channel(thread_id)
+                if isinstance(fetched, discord.Thread):
+                    thread = fetched
+            except discord.HTTPException:
+                thread = None
 
         if thread:
+            try:
+                await thread.edit(archived=True, locked=True)
+            except discord.HTTPException:
+                return await interaction.response.send_message(
+                    view=red_view(
+                        description=f"{self.bot.no} I couldn't archive/lock this thread. Check my **Manage Threads** permission."
+                    ),
+                    ephemeral=True,
+                )
+
             closed_rows = 0
             if self.bot.db:
                 status = await self.bot.db.execute(
@@ -398,7 +455,6 @@ class TicketSettings(ui.LayoutView):
                     description="🔒 This ticket has been closed and archived."
                 )
             )
-            await thread.edit(archived=True, locked=True)
             if self.bot.db and closed_rows == 0:
                 await interaction.followup.send(
                     view=red_view(
@@ -417,6 +473,17 @@ class TicketSettings(ui.LayoutView):
     async def _ticket_transcript(self, interaction: Interaction):
         if interaction.guild is None:
             return
+        if not isinstance(interaction.user, discord.Member) or not (
+            interaction.user.guild_permissions.manage_threads
+            or interaction.user.guild_permissions.manage_channels
+            or interaction.user.guild_permissions.manage_messages
+        ):
+            return await interaction.response.send_message(
+                view=red_view(
+                    description=f"{self.bot.no} You need **Manage Threads**, **Manage Channels**, or **Manage Messages** permission to export transcripts."
+                ),
+                ephemeral=True,
+            )
 
         is_premium = await self.check_premium(interaction.guild.id)
         if not is_premium:
@@ -432,6 +499,13 @@ class TicketSettings(ui.LayoutView):
 
         thread_id = interaction.channel_id or self.thread_id
         thread = interaction.guild.get_thread(thread_id)
+        if thread is None:
+            try:
+                fetched = await interaction.guild.fetch_channel(thread_id)
+                if isinstance(fetched, discord.Thread):
+                    thread = fetched
+            except discord.HTTPException:
+                thread = None
 
         if thread:
             await interaction.response.defer(ephemeral=True)
@@ -474,6 +548,11 @@ def _parse_emoji(raw: Optional[str]) -> Optional[discord.PartialEmoji]:
             )
         except (ValueError, IndexError):
             return None
+    # Reject plain ASCII words/sentences that Discord API rejects as invalid emoji.
+    if raw.isascii() and not any(ch in raw for ch in ("#", "*", "0", "1", "2", "3", "4", "5", "6", "7", "8", "9")):
+        return None
+    if len(raw) > 16 or " " in raw:
+        return None
     return discord.PartialEmoji(name=raw)
 
 
@@ -638,7 +717,11 @@ async def _build_container_with_template(
     rv = build_render_vars(guild=guild, channel=channel)
     fallback = build_container(menu, items, guild, render_vars=rv)
     return await resolve_template_container(
-        bot.db, menu.get("template_id"), fallback, **rv
+        bot.db,
+        menu.get("template_id"),
+        fallback,
+        guild_id=menu["guild_id"],
+        **rv,
     )
 
 
@@ -679,7 +762,16 @@ async def refresh_menu(
         return False
 
     guild = bot.get_guild(menu["guild_id"])
-    channel = bot.get_channel(menu["channel_id"]) if guild else None
+    channel = (
+        (guild.get_channel(menu["channel_id"]) or guild.get_thread(menu["channel_id"]))
+        if guild
+        else None
+    )
+    if channel is None and guild is not None:
+        try:
+            channel = await guild.fetch_channel(menu["channel_id"])
+        except (discord.NotFound, discord.Forbidden, discord.HTTPException):
+            channel = None
     if not isinstance(channel, (discord.TextChannel, discord.Thread)):
         return False
 
@@ -780,12 +872,13 @@ async def _handle_button(interaction: Interaction, menu_id: int, role_id: int) -
             msg = f"{bot.yes} Removed {role.mention}."
         else:
             if mode == "single":
+                bot_top = interaction.guild.me.top_role
                 to_remove = [
                     interaction.guild.get_role(rid)
                     for rid in (menu_role_ids & user_role_ids)
                     if rid != role.id
                 ]
-                to_remove = [r for r in to_remove if r]
+                to_remove = [r for r in to_remove if r and r < bot_top]
                 if to_remove:
                     await member.remove_roles(
                         *to_remove, reason=f"Role menu {menu_id} (single)"
@@ -865,6 +958,23 @@ async def _handle_select(
         except ValueError:
             continue
     selected_ids &= menu_role_ids
+
+    mode = menu.get("mode") or "multi"
+    max_sel = menu.get("max_selections")
+    if mode == "single" and len(selected_ids) > 1:
+        return await interaction.response.send_message(
+            view=red_view(
+                description=f"{bot.no} This menu only allows selecting **1** role."
+            ),
+            ephemeral=True,
+        )
+    if max_sel and len(selected_ids) > int(max_sel):
+        return await interaction.response.send_message(
+            view=red_view(
+                description=f"{bot.no} You can only select up to **{max_sel}** role(s) from this menu."
+            ),
+            ephemeral=True,
+        )
 
     bot_top = interaction.guild.me.top_role
     manageable = lambda r: r is not None and r < bot_top  # noqa: E731

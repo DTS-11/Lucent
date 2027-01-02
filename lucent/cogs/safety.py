@@ -6,6 +6,8 @@ to configure safety thresholds, actions, and allowed roles or channels.
 
 from __future__ import annotations
 
+from typing import Any
+
 import discord
 from discord.ext import commands
 from discord.ext.commands import Context
@@ -35,6 +37,7 @@ from services.protection import (
     ProtectionService,
     default_module_config,
     enabled_modules,
+    module_defaults,
 )
 from utils.config import UPGRADE_URL
 from utils.container import (
@@ -367,7 +370,7 @@ class AntiAlts(Cog, emoji=1268851128548724756):
         msg = await ctx.send(view=wizard)
         await wizard.wait()
 
-        if wizard.level == -1:
+        if wizard.level not in LEVELS:
             return await msg.edit(
                 view=red_view(description=f"{self.bot.no} Setup cancelled.")
             )
@@ -385,14 +388,51 @@ class AntiAlts(Cog, emoji=1268851128548724756):
         await msg.edit(view=role_view)
         await role_view.wait()
 
-        if role_view.cancelled:
+        if role_view.cancelled or (
+            not role_view.create_new and role_view.role is None
+        ):
             return await msg.edit(
                 view=red_view(description=f"{self.bot.no} Setup cancelled.")
             )
 
         restricted_role: discord.Role | None = role_view.role
+        if restricted_role is not None:
+            me = ctx.guild.me
+            if restricted_role.is_default() or restricted_role.managed:
+                return await msg.edit(
+                    view=red_view(
+                        description=f"{self.bot.no} {restricted_role.mention} cannot be used as the restricted role."
+                    )
+                )
+            if (
+                ctx.author.id != ctx.guild.owner_id
+                and isinstance(ctx.author, discord.Member)
+                and restricted_role >= ctx.author.top_role
+            ):
+                return await msg.edit(
+                    view=red_view(
+                        description=f"{self.bot.no} {restricted_role.mention} is at or above your highest role."
+                    )
+                )
+            if me is not None and restricted_role >= me.top_role:
+                return await msg.edit(
+                    view=red_view(
+                        description=f"{self.bot.no} {restricted_role.mention} is at or above my highest role."
+                    )
+                )
 
         if role_view.create_new:
+            me = ctx.guild.me
+            if (
+                me is None
+                or not me.guild_permissions.manage_roles
+                or not me.guild_permissions.manage_channels
+            ):
+                return await msg.edit(
+                    view=red_view(
+                        description=f"{self.bot.no} I need **Manage Roles** and **Manage Channels** permissions to create and configure the Restricted role."
+                    )
+                )
             await msg.edit(
                 view=orange_view(description="Creating the Restricted role…"),
             )
@@ -467,9 +507,9 @@ class AntiAlts(Cog, emoji=1268851128548724756):
                 )
             )
 
-        config = await self.protection.antialt(ctx.guild.id)
-        config["enabled"] = False
-        await self.protection.set_antialt(ctx.guild.id, config)
+        await self.protection.update(
+            ctx.guild.id, "antialt", lambda cfg: cfg.__setitem__("enabled", False)
+        )
         self._clear_cache(ctx.guild.id)
         await ctx.send(
             view=green_view(
@@ -492,16 +532,16 @@ class AntiAlts(Cog, emoji=1268851128548724756):
                 view=red_view(description=f"{self.bot.no} Anti-Alt is not enabled.")
             )
 
-        if days <= 0:
+        if not 1 <= days <= 36500:
             return await ctx.send(
                 view=red_view(
-                    description=f"{self.bot.no} Days must be a positive integer."
+                    description=f"{self.bot.no} Days must be between 1 and 36500."
                 )
             )
 
-        config = await self.protection.antialt(ctx.guild.id)
-        config["min_age"] = days
-        await self.protection.set_antialt(ctx.guild.id, config)
+        await self.protection.update(
+            ctx.guild.id, "antialt", lambda cfg: cfg.__setitem__("min_age", days)
+        )
         self._clear_cache(ctx.guild.id)
         await ctx.send(
             view=green_view(
@@ -529,9 +569,9 @@ class AntiAlts(Cog, emoji=1268851128548724756):
                 view=red_view(description=f"{self.bot.no} Level must be 1, 2, or 3.")
             )
 
-        config = await self.protection.antialt(ctx.guild.id)
-        config["level"] = level
-        await self.protection.set_antialt(ctx.guild.id, config)
+        await self.protection.update(
+            ctx.guild.id, "antialt", lambda cfg: cfg.__setitem__("level", level)
+        )
         self._clear_cache(ctx.guild.id)
         emoji, name, desc = LEVELS[level]
         await ctx.send(
@@ -578,9 +618,11 @@ class AntiAlts(Cog, emoji=1268851128548724756):
                 view=red_view(description=f"{self.bot.no} Anti-Alt is not enabled.")
             )
 
-        config = await self.protection.antialt(ctx.guild.id)
-        config["restricted_role"] = role.id
-        await self.protection.set_antialt(ctx.guild.id, config)
+        await self.protection.update(
+            ctx.guild.id,
+            "antialt",
+            lambda cfg: cfg.__setitem__("restricted_role", role.id),
+        )
         self._clear_cache(ctx.guild.id)
         await ctx.send(
             view=green_view(
@@ -759,11 +801,11 @@ class ThresholdModal(discord.ui.Modal, title="Add Warn Threshold"):
         label="Warn count that triggers this action",
         placeholder="e.g. 3",
         min_length=1,
-        max_length=3,
+        max_length=4,
     )
     duration = discord.ui.TextInput(
-        label="Duration in seconds (timeout / tempban only)",
-        placeholder="e.g. 3600  —  leave blank for kick / ban",
+        label="Duration in seconds (timeout only)",
+        placeholder="e.g. 3600  —  leave blank otherwise",
         required=False,
         max_length=10,
     )
@@ -771,7 +813,13 @@ class ThresholdModal(discord.ui.Modal, title="Add Warn Threshold"):
         label="Unban after N days (tempban only)",
         placeholder="e.g. 7",
         required=False,
-        max_length=3,
+        max_length=4,
+    )
+    role_id = discord.ui.TextInput(
+        label="Role ID (role_add / role_remove only)",
+        placeholder="e.g. 123456789012345678",
+        required=False,
+        max_length=22,
     )
 
     def __init__(self, view: "ThresholdBuilderView"):
@@ -780,29 +828,92 @@ class ThresholdModal(discord.ui.Modal, title="Add Warn Threshold"):
 
     async def on_submit(self, i: discord.Interaction) -> None:
         try:
-            warns = int(self.warn_count.value)
-            if warns <= 0:
+            warns = int(self.warn_count.value.strip())
+            if not 1 <= warns <= 1000:
                 raise ValueError
         except ValueError:
             await i.response.send_message(
                 view=red_view(
-                    description=f"{self._view.ctx.bot.no} Warn count must be a positive integer."
+                    description=f"{self._view.ctx.bot.no} Warn count must be an integer between 1 and 1000."
                 ),
                 ephemeral=True,
             )
             return
 
-        entry: dict = {"warns": warns, "action": self._view.action or "kick"}
-        if self.duration.value.strip():
+        action = self._view.action or "kick"
+        entry: dict = {"warns": warns, "action": action}
+        if action == "timeout" and self.duration.value.strip():
             try:
-                entry["duration"] = int(self.duration.value)
+                dur = int(self.duration.value.strip())
+                if not 1 <= dur <= 2419200:
+                    raise ValueError
+                entry["duration"] = dur
             except ValueError:
-                pass
-        if self.unban_days.value.strip():
+                await i.response.send_message(
+                    view=red_view(
+                        description=f"{self._view.ctx.bot.no} Timeout duration must be 1–2419200 seconds (max 28 days)."
+                    ),
+                    ephemeral=True,
+                )
+                return
+        elif action == "tempban" and self.unban_days.value.strip():
             try:
-                entry["unban_days"] = int(self.unban_days.value)
+                days = int(self.unban_days.value.strip())
+                if not 1 <= days <= 3650:
+                    raise ValueError
+                entry["unban_days"] = days
             except ValueError:
-                pass
+                await i.response.send_message(
+                    view=red_view(
+                        description=f"{self._view.ctx.bot.no} Unban days must be an integer between 1 and 3650."
+                    ),
+                    ephemeral=True,
+                )
+                return
+        elif action in ("role_add", "role_remove"):
+            raw_role = self.role_id.value.strip()
+            if not raw_role.isdigit():
+                await i.response.send_message(
+                    view=red_view(
+                        description=f"{self._view.ctx.bot.no} Provide a valid Role ID for `{action}`."
+                    ),
+                    ephemeral=True,
+                )
+                return
+            rid = int(raw_role)
+            guild = i.guild or self._view.ctx.guild
+            role = guild.get_role(rid) if guild else None
+            if role is None or role.is_default() or role.managed:
+                await i.response.send_message(
+                    view=red_view(
+                        description=f"{self._view.ctx.bot.no} Role must exist in this server and not be @everyone or managed."
+                    ),
+                    ephemeral=True,
+                )
+                return
+            bot_top = guild.me.top_role.position if guild and guild.me else -1
+            if role.position >= bot_top:
+                await i.response.send_message(
+                    view=red_view(
+                        description=f"{self._view.ctx.bot.no} That role is at or above my highest role."
+                    ),
+                    ephemeral=True,
+                )
+                return
+            if (
+                guild
+                and isinstance(i.user, discord.Member)
+                and i.user.id != guild.owner_id
+                and role.position >= i.user.top_role.position
+            ):
+                await i.response.send_message(
+                    view=red_view(
+                        description=f"{self._view.ctx.bot.no} That role is at or above your highest role."
+                    ),
+                    ephemeral=True,
+                )
+                return
+            entry["role_id"] = str(rid)
 
         self._view.thresholds = [
             t for t in self._view.thresholds if t["warns"] != warns
@@ -829,6 +940,7 @@ class ThresholdBuilderView(discord.ui.LayoutView):
         self.ctx = ctx
         self.thresholds: list[dict] = list(existing)
         self.action: str | None = None
+        self.saved: bool = False
 
         self.add_btn = discord.ui.Button(
             label="➕ Add threshold", style=discord.ButtonStyle.primary
@@ -874,6 +986,7 @@ class ThresholdBuilderView(discord.ui.LayoutView):
         )
 
     async def _save(self, interaction: discord.Interaction):
+        self.saved = True
         self.stop()
         await interaction.response.defer()
 
@@ -1049,11 +1162,12 @@ class AutoModeration(Cog, emoji=1268880500248936491):
     async def _upsert_config(
         self, guild_id: int, cfg: dict, *, enabled: bool | None = None
     ) -> None:
-        config = await self.protection.automod(guild_id)
-        config.update(cfg)
-        if enabled is not None:
-            config["enabled"] = enabled
-        await self.protection.set_automod(guild_id, config)
+        def mutate(config: dict[str, Any]) -> None:
+            config.update(cfg)
+            if enabled is not None:
+                config["enabled"] = enabled
+
+        await self.protection.update(guild_id, "automod", mutate)
         self._clear_cache(guild_id)
 
     @commands.hybrid_group(fallback="overview", with_app_command=False)
@@ -1353,6 +1467,13 @@ class AutoModeration(Cog, emoji=1268880500248936491):
         msg = await ctx.send(view=view)
         await view.wait()
 
+        if not view.saved:
+            return await msg.edit(
+                view=orange_view(
+                    description=f"{self.bot.no} Threshold builder timed out — no changes saved."
+                )
+            )
+
         new_thresholds = view.thresholds
 
         threshold_cap = limit_for_tier(Limit.AUTOMOD_THRESHOLDS, tier)
@@ -1503,6 +1624,14 @@ class AutoModeration(Cog, emoji=1268880500248936491):
                     )
                 )
 
+        supported_settings = set(module_defaults(module))
+        if setting not in supported_settings:
+            names = ", ".join(f"`{k}`" for k in sorted(supported_settings)) or "none"
+            return await ctx.send(
+                view=red_view(
+                    description=f"{self.bot.no} Unsupported setting `{setting}` for `{module}`. Allowed: {names}."
+                )
+            )
         row = await self._get_row(ctx.guild.id)
         cfg: dict = dict(row.get("config") or {})
         entry: dict = cfg.get(module, {})
@@ -1520,15 +1649,36 @@ class AutoModeration(Cog, emoji=1268880500248936491):
                 )
             entry["words"] = sorted(set(entry.get("words", []) + words))[:100]
         elif setting == "whitelist":
-            wl: list = entry.get("whitelist", [])
-            if value not in wl:
-                wl.append(value)
+            clean_value = value.strip()[:100]
+            if not clean_value:
+                return await ctx.send(
+                    view=red_view(
+                        description=f"{self.bot.no} Whitelist value cannot be empty."
+                    )
+                )
+            wl: list = list(entry.get("whitelist", []))
+            if clean_value not in wl:
+                if len(wl) >= 100:
+                    return await ctx.send(
+                        view=red_view(
+                            description=f"{self.bot.no} Whitelist cannot exceed 100 entries."
+                        )
+                    )
+                wl.append(clean_value)
             entry["whitelist"] = wl
         else:
-            try:
-                entry[setting] = int(value)
-            except ValueError:
-                entry[setting] = value
+            if value.lower() in ("true", "on", "yes"):
+                entry[setting] = True
+            elif value.lower() in ("false", "off", "no"):
+                entry[setting] = False
+            else:
+                try:
+                    entry[setting] = int(value)
+                except ValueError:
+                    try:
+                        entry[setting] = float(value)
+                    except ValueError:
+                        entry[setting] = value
 
         cfg[module] = entry
         await self._upsert_config(ctx.guild.id, cfg)
@@ -1550,9 +1700,11 @@ class AutoModeration(Cog, emoji=1268880500248936491):
 
         if not ctx.guild:
             return
-        if days < 0:
+        if not 0 <= days <= 3650:
             return await ctx.send(
-                view=red_view(description=f"{self.bot.no} Days must be 0 or greater.")
+                view=red_view(
+                    description=f"{self.bot.no} Days must be between 0 and 3650."
+                )
             )
 
         row = await self._get_row(ctx.guild.id)

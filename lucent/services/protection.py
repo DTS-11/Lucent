@@ -21,7 +21,9 @@ from core.database import run_with_db_retry
 from core.entitlements import (
     EntitlementService,
     Feature,
+    Limit,
     Tier,
+    limit_for_tier,
     minimum_tier,
 )
 
@@ -193,16 +195,24 @@ def _parse_jsonb(value: Any) -> dict[str, Any]:
         return {}
     if isinstance(value, dict):
         return deepcopy(value)
-    if isinstance(value, str):
-        try:
-            parsed = json.loads(value)
-        except json.JSONDecodeError:
+    current: Any = value
+    for _ in range(2):
+        if isinstance(current, (str, bytes, bytearray)):
             try:
-                parsed = ast.literal_eval(value)
-            except (ValueError, SyntaxError):
-                return {}
-        if isinstance(parsed, dict):
-            return parsed
+                current = json.loads(current)
+            except (TypeError, ValueError):
+                try:
+                    current = ast.literal_eval(
+                        current.decode("utf-8", "replace")
+                        if isinstance(current, (bytes, bytearray))
+                        else current
+                    )
+                except (ValueError, SyntaxError):
+                    return {}
+        else:
+            break
+    if isinstance(current, dict):
+        return current
     return {}
 
 
@@ -255,28 +265,43 @@ def _normalize(section: str, config: dict[str, Any]) -> dict[str, Any]:
             else []
         )
         thresholds = result.get("thresholds")
-        result["thresholds"] = (
-            [dict(entry) for entry in thresholds if isinstance(entry, dict)]
-            if isinstance(thresholds, list)
-            else []
-        )
+        clean_thresholds: list[dict[str, Any]] = []
+        if isinstance(thresholds, list):
+            for entry in thresholds:
+                if not isinstance(entry, dict):
+                    continue
+                try:
+                    warns = int(entry.get("warns", 0))
+                except (TypeError, ValueError):
+                    continue
+                if warns < 1:
+                    continue
+                clean_entry = dict(entry)
+                clean_entry["warns"] = warns
+                clean_thresholds.append(clean_entry)
+        result["thresholds"] = clean_thresholds
         overrides = result.get("overrides")
         result["overrides"] = (
-            {str(k): v for k, v in overrides.items()}
+            {str(k): v for k, v in overrides.items() if isinstance(v, dict)}
             if isinstance(overrides, dict)
             else {}
         )
         try:
-            result["warn_decay_days"] = max(0, int(result.get("warn_decay_days") or 0))
+            result["warn_decay_days"] = min(
+                3650, max(0, int(result.get("warn_decay_days") or 0))
+            )
         except (TypeError, ValueError):
             result["warn_decay_days"] = 0
         result["enabled"] = bool(result.get("enabled"))
     elif section == "antialt":
-        for key in ("min_age", "level"):
-            try:
-                result[key] = max(1, int(result.get(key) or 1))
-            except (TypeError, ValueError):
-                result[key] = DEFAULT_ANTIALT[key]
+        try:
+            result["min_age"] = min(36500, max(1, int(result.get("min_age") or 1)))
+        except (TypeError, ValueError):
+            result["min_age"] = DEFAULT_ANTIALT["min_age"]
+        try:
+            result["level"] = min(3, max(1, int(result.get("level") or 1)))
+        except (TypeError, ValueError):
+            result["level"] = DEFAULT_ANTIALT["level"]
         result["enabled"] = bool(result.get("enabled"))
     return result
 
@@ -306,11 +331,13 @@ class ProtectionService:
     async def is_configured(self, guild_id: int, section: str) -> bool:
         """Whether the guild has any automation config persisted."""
 
-        if section not in _SECTION_COLUMNS or self.db is None:
+        column = _SECTION_COLUMNS.get(section)
+        if column is None or self.db is None:
             return False
         return bool(
             await self.db.fetchval(
-                "SELECT EXISTS(SELECT 1 FROM automation_config WHERE guild_id=$1)",
+                f"SELECT EXISTS(SELECT 1 FROM automation_config "
+                f"WHERE guild_id=$1 AND {column} <> '{{}}'::jsonb)",
                 guild_id,
             )
         )
@@ -397,7 +424,40 @@ class ProtectionService:
         section: str,
         mutate: Callable[[dict[str, Any]], None | dict[str, Any]],
     ) -> dict[str, Any]:
-        """Read-modify-write helper that keeps cached readers in sync."""
+        """Transactional read-modify-write helper that avoids lost updates."""
+
+        column = _SECTION_COLUMNS.get(section)
+        if column is None:
+            raise ValueError(f"Unknown protection section: {section}")
+
+        if self.db is not None and hasattr(self.db, "acquire"):
+            async with self.db.acquire() as connection:
+                async with connection.transaction():
+                    raw = await connection.fetchval(
+                        f"SELECT {column} FROM automation_config "
+                        "WHERE guild_id=$1 FOR UPDATE",
+                        guild_id,
+                    )
+                    config = _normalize(section, _parse_jsonb(raw))
+                    result = mutate(config)
+                    if isinstance(result, dict):
+                        config = result
+                    normalized = _normalize(section, config)
+                    await connection.execute(
+                        f"""INSERT INTO automation_config (guild_id, {column}, version)
+                            VALUES ($1, $2::jsonb, 1)
+                            ON CONFLICT (guild_id) DO UPDATE
+                            SET {column}=EXCLUDED.{column},
+                                version=automation_config.version + 1,
+                                updated_at=NOW()""",
+                        guild_id,
+                        json.dumps(normalized, default=str),
+                    )
+            self.invalidate(guild_id)
+            key = (guild_id, section)
+            self._cache[key] = deepcopy(normalized)
+            self._cache_expires[key] = time.monotonic() + _CACHE_TTL_SECONDS
+            return normalized
 
         config = await self.get(guild_id, section)
         result = mutate(config)
@@ -431,7 +491,16 @@ class ProtectionService:
 
     async def thresholds(self, guild_id: int) -> list[dict[str, Any]]:
         thresholds = (await self.automod(guild_id)).get("thresholds") or []
-        return sorted(thresholds, key=lambda entry: int(entry.get("warns", 0)))
+        valid: list[dict[str, Any]] = []
+        for entry in thresholds:
+            if not isinstance(entry, dict):
+                continue
+            try:
+                int(entry.get("warns", 0))
+            except (TypeError, ValueError):
+                continue
+            valid.append(entry)
+        return sorted(valid, key=lambda entry: int(entry.get("warns", 0)))
 
     async def warn_decay_days(self, guild_id: int) -> int:
         return int((await self.automod(guild_id)).get("warn_decay_days") or 0)
@@ -460,28 +529,41 @@ class ProtectionService:
         channel_id: int | None = None,
         *,
         can_read_message_content: bool = True,
+        tier: Tier | None = None,
     ) -> list[tuple[str, dict[str, Any]]]:
         """Return the active detection rules and their resolved settings.
 
         Content scanners are omitted when the Message Content intent is
-        unavailable so stale persisted config is never treated as active.
+        unavailable, and plan limits (module tier, Free active-module cap, and
+        Plus-only per-channel overrides) are enforced without deleting stored
+        configuration so upgrades restore previous settings cleanly.
         """
 
         config = await self.automod(guild_id)
         if not config.get("enabled"):
             return []
+        resolved_tier = tier if tier is not None else await self.tier_for(guild_id)
+        allow_overrides = resolved_tier >= Tier.PLUS
+        effective_channel_id = channel_id if allow_overrides else None
+        module_cap = limit_for_tier(Limit.AUTOMOD_MODULES, resolved_tier)
         rules: list[tuple[str, dict[str, Any]]] = []
         for module in ALL_MODULES:
+            if resolved_tier < self.required_tier(module):
+                continue
             if module in CONTENT_MODULES and not can_read_message_content:
                 continue
-            if not is_module_enabled(config, module, channel_id):
+            if not is_module_enabled(config, module, effective_channel_id):
                 continue
             settings = deepcopy(module_defaults(module))
             settings.update(config.get(module) or {})
-            overrides = config.get("overrides") or {}
-            if channel_id is not None:
+            if allow_overrides and channel_id is not None:
+                overrides = config.get("overrides") or {}
                 override = overrides.get(str(channel_id)) or {}
-                if isinstance(override.get(module), dict):
+                if isinstance(override, dict) and isinstance(
+                    override.get(module), dict
+                ):
                     settings.update(override[module])
             rules.append((module, settings))
+            if module_cap is not None and len(rules) >= module_cap:
+                break
         return rules

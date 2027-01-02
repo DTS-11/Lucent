@@ -18,8 +18,8 @@ and mirrored into the existing numeric `tier` column.
 - Keep the tier values `0` / `1` / `2`. Existing tier-1 subscribers keep their
   entitlement and conceptually become Plus subscribers; no database migration
   or backfill is needed.
-- Point checkout/return links at `https://lucentbot.app/premium` (the application
-  keeps this in `utils.config.UPGRADE_URL`).
+- Point checkout/return links at `https://trylucentbot.vercel.app/pricing`
+  (configurable in the bot via `UPGRADE_URL`, read in `utils.config.UPGRADE_URL`).
 
 ## Subscription fields the bot relies on
 
@@ -32,9 +32,11 @@ and mirrored into the existing numeric `tier` column.
   expiration after it falls back to Free.
 - `cancel_at_period_end` — informational, shown in `@Lucent premium`.
 
-The application does not currently expose a Polar webhook endpoint. A billing
-sync job or manual process must keep these columns up to date after checkout,
-renewal, cancellation and expiration. Tiers are cached in memory for five
-minutes, so synced changes take effect within that window (or immediately after
-a restart). No product-name strings are stored in the database, so plan renames
-are display-layer changes only.
+The companion `lucent-dashboard` exposes `POST /api/webhooks/polar`, which
+verifies Standard Webhooks signatures (`webhook-id`, `webhook-timestamp`,
+`webhook-signature`) and writes `subscriptions` + `polar_webhook_events`
+atomically in a single PostgreSQL transaction (requiring migrations through
+`0010_webhook_idempotency_fks_and_dedupe.sql`). Tiers are cached in memory for
+five minutes in the bot, so synced changes take effect within that window (or
+immediately after a restart). No product-name strings are stored in the database,
+so plan renames are display-layer changes only.

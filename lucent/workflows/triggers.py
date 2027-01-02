@@ -15,6 +15,7 @@ import inspect
 import json
 import logging
 import re
+import uuid
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from functools import lru_cache
@@ -93,13 +94,8 @@ class TriggerDefinition:
 
 
 @lru_cache(maxsize=256)
-def _compiled_pattern(pattern: str) -> re.Pattern[str] | None:
-    if len(pattern) > schema._MAX_PATTERN:  # noqa: SLF001 - schema owns the cap
-        return None
-    try:
-        return re.compile(pattern, re.IGNORECASE)
-    except re.error:
-        return None
+def _compiled_pattern(pattern: str) -> Any | None:
+    return schema.compile_regex(pattern, ignore_case=True)
 
 
 def _matches_text(text: str, expected: str, match: str) -> bool:
@@ -295,7 +291,8 @@ class TriggerRegistry:
         channel_id = data.get("channel_id")
         if channel_id:
             try:
-                channel = guild.get_channel(int(channel_id))
+                cid = int(channel_id)
+                channel = guild.get_channel(cid) or guild.get_thread(cid)
             except (TypeError, ValueError):
                 channel = None
         source = str(data.get("source", ""))
@@ -413,6 +410,13 @@ class TriggerRegistry:
         trigger = ctx.trigger_type
         if ctx.event_key:
             parts.append(ctx.event_key)
+        elif trigger == "message_edit" and ctx.message is not None:
+            stamp = (
+                ctx.message.edited_at.isoformat()
+                if getattr(ctx.message, "edited_at", None) is not None
+                else uuid.uuid4().hex
+            )
+            parts.extend(["message", str(ctx.message.id), stamp])
         elif ctx.message is not None:
             parts.extend(["message", str(ctx.message.id)])
         elif trigger == "reaction_add" and ctx.payload is not None:
@@ -422,10 +426,17 @@ class TriggerRegistry:
                     str(getattr(ctx.payload, "message_id", 0)),
                     str(getattr(ctx.payload, "user_id", 0)),
                     str(ctx.emoji or ""),
+                    uuid.uuid4().hex[:12],
                 ]
             )
         elif trigger in ("member_join", "member_leave"):
-            parts.extend(["member", str(ctx.user_id or 0)])
+            joined = (
+                getattr(ctx.member, "joined_at", None)
+                if trigger == "member_join"
+                else None
+            )
+            nonce = joined.isoformat() if joined is not None else uuid.uuid4().hex[:12]
+            parts.extend(["member", str(ctx.user_id or 0), nonce])
         elif trigger == "role_update":
             parts.extend(
                 [
@@ -433,6 +444,7 @@ class TriggerRegistry:
                     str(ctx.user_id or 0),
                     str(ctx.extra.get("role_id", "")),
                     str(ctx.role_event),
+                    uuid.uuid4().hex[:12],
                 ]
             )
         elif trigger == "schedule":

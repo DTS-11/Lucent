@@ -101,6 +101,38 @@ class WorkflowRepository:
         )
         return [item for row in rows if (item := self._definition(row)) is not None]
 
+    async def list_all_with_errors(
+        self, guild_id: int
+    ) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+        """Return ``(valid_workflows, invalid_summaries)`` for user-facing listings."""
+        if self.pool is None:
+            return [], []
+        rows = await self.pool.fetch(
+            f"SELECT {_DEFINITION_COLUMNS} FROM workflow_definitions "
+            "WHERE guild_id=$1 ORDER BY id",
+            guild_id,
+        )
+        valid: list[dict[str, Any]] = []
+        invalid: list[dict[str, Any]] = []
+        for row in rows:
+            raw: dict[str, Any] = dict(row)
+            try:
+                for key in ("trigger_config", "conditions", "actions"):
+                    if key in raw:
+                        raw[key] = schema.parse_jsonb(raw[key])
+                valid.append(schema.validate_workflow(raw, allow_row_fields=True))
+            except schema.WorkflowValidationError as exc:
+                invalid.append(
+                    {
+                        "id": row["id"],
+                        "name": row["name"],
+                        "enabled": bool(row["enabled"]),
+                        "trigger_type": row["trigger_type"],
+                        "error": str(exc),
+                    }
+                )
+        return valid, invalid
+
     async def get(self, guild_id: int, workflow_id: int) -> dict[str, Any] | None:
         if self.pool is None:
             return None
@@ -180,14 +212,11 @@ class WorkflowRepository:
         async with self.pool.acquire() as connection:
             async with connection.transaction():
                 await connection.execute("SELECT pg_advisory_xact_lock($1)", guild_id)
-                tier = (
-                    await bot.entitlements.tier_for(guild_id)
-                    if getattr(bot, "entitlements", None)
-                    else await schema.resolve_tier(connection, guild_id)
-                )
+                tier = await schema.resolve_tier(connection, guild_id)
                 await schema.enforce_tier_limits(
                     connection,
                     guild_id,
+                    trigger_config=definition.get("trigger_config", {}),
                     actions=definition["actions"],
                     conditions=definition.get("conditions", []),
                     enabled=bool(definition.get("enabled", True)),
@@ -231,11 +260,7 @@ class WorkflowRepository:
                 if row is None:
                     return None
                 if enabled:
-                    tier = (
-                        await bot.entitlements.tier_for(guild_id)
-                        if getattr(bot, "entitlements", None)
-                        else await schema.resolve_tier(connection, guild_id)
-                    )
+                    tier = await schema.resolve_tier(connection, guild_id)
                     definition = self._definition(row)
                     if definition is None:
                         raise schema.WorkflowValidationError(
@@ -244,6 +269,7 @@ class WorkflowRepository:
                     await schema.enforce_tier_limits(
                         connection,
                         guild_id,
+                        trigger_config=definition.get("trigger_config", {}),
                         actions=definition["actions"],
                         conditions=definition["conditions"],
                         enabled=True,
@@ -256,6 +282,21 @@ class WorkflowRepository:
                     guild_id,
                     bool(enabled),
                 )
+                if not enabled:
+                    await connection.execute(
+                        "UPDATE scheduled_tasks SET status='cancelled', updated_at=NOW() "
+                        "WHERE guild_id=$1 AND kind='workflow_schedule' AND status='pending' "
+                        "AND (payload->>'workflow_id') ~ '^[0-9]+$' "
+                        "AND (payload->>'workflow_id')::bigint=$2",
+                        guild_id,
+                        workflow_id,
+                    )
+                    await connection.execute(
+                        "DELETE FROM workflow_run_state "
+                        "WHERE workflow_id=$1 AND guild_id=$2 AND scope_key='schedule'",
+                        workflow_id,
+                        guild_id,
+                    )
         return self._definition(row) if row is not None else None
 
     async def update(
@@ -375,7 +416,7 @@ class WorkflowRepository:
         if self.pool is None:
             return None
         return await self.pool.fetchval(
-            "SELECT action_results->$3->>'status' FROM workflow_runs "
+            "SELECT action_results->($3::int)->>'status' FROM workflow_runs "
             "WHERE workflow_id=$1 AND guild_id=$2 AND status IN ('completed','failed') "
             "ORDER BY started_at DESC LIMIT 1",
             workflow_id,
@@ -419,7 +460,24 @@ class WorkflowRepository:
             guild_id,
             scope_key,
         )
-        return dict(row) if row is not None else None
+        if row is None:
+            return None
+        data = dict(row)
+        data["metadata"] = schema.parse_jsonb(data.get("metadata"))
+        return data
+
+    async def clear_scope_state(
+        self, workflow_id: int, guild_id: int, scope_key: str
+    ) -> None:
+        if self.pool is None:
+            return
+        await self.pool.execute(
+            "DELETE FROM workflow_run_state "
+            "WHERE workflow_id=$1 AND guild_id=$2 AND scope_key=$3",
+            workflow_id,
+            guild_id,
+            scope_key,
+        )
 
     async def cooldown_ready(
         self,
@@ -610,16 +668,26 @@ class WorkflowRepository:
         task_id: str,
         status: str,
         run_at: datetime.datetime | None = None,
+        payload: dict[str, Any] | None = None,
     ) -> None:
         if self.pool is None:
             return
         if status == "pending" and run_at is not None:
-            await self.pool.execute(
-                "UPDATE scheduled_tasks SET status='pending', run_at=$2, "
-                "updated_at=NOW() WHERE task_id=$1::uuid",
-                str(task_id),
-                run_at,
-            )
+            if payload is not None:
+                await self.pool.execute(
+                    "UPDATE scheduled_tasks SET status='pending', run_at=$2, "
+                    "payload=$3::jsonb, updated_at=NOW() WHERE task_id=$1::uuid",
+                    str(task_id),
+                    run_at,
+                    _json(payload),
+                )
+            else:
+                await self.pool.execute(
+                    "UPDATE scheduled_tasks SET status='pending', run_at=$2, "
+                    "updated_at=NOW() WHERE task_id=$1::uuid",
+                    str(task_id),
+                    run_at,
+                )
             return
         if status not in ("done", "cancelled", "failed"):
             status = "failed"
@@ -653,43 +721,72 @@ class WorkflowRepository:
             guild_id,
             workflow_id,
         )
+        await self.clear_scope_state(workflow_id, guild_id, "schedule")
 
-    async def get_dedupe(self, guild_id: int, source_message_id: int) -> int | None:
+    async def get_dedupe(
+        self, guild_id: int, source_message_id: int, *, workflow_id: int = 0
+    ) -> int | None:
         if self.pool is None:
             return None
         value = await self.pool.fetchval(
             "SELECT bot_message_id FROM workflow_dedupe "
-            "WHERE guild_id=$1 AND source_message_id=$2",
+            "WHERE guild_id=$1 AND workflow_id=$2 AND source_message_id=$3",
             guild_id,
+            int(workflow_id),
             source_message_id,
         )
         return int(value) if value is not None else None
 
     async def set_dedupe(
-        self, guild_id: int, source_message_id: int, bot_message_id: int
+        self,
+        guild_id: int,
+        source_message_id: int,
+        bot_message_id: int,
+        *,
+        workflow_id: int = 0,
     ) -> None:
         if self.pool is None:
             return
         await self.pool.execute(
-            "INSERT INTO workflow_dedupe (guild_id, source_message_id, bot_message_id) "
-            "VALUES ($1, $2, $3) ON CONFLICT (guild_id, source_message_id) DO NOTHING",
+            "INSERT INTO workflow_dedupe (guild_id, workflow_id, source_message_id, bot_message_id) "
+            "VALUES ($1, $2, $3, $4) ON CONFLICT (guild_id, workflow_id, source_message_id) "
+            "DO UPDATE SET bot_message_id=EXCLUDED.bot_message_id, created_at=NOW()",
             guild_id,
+            int(workflow_id),
             source_message_id,
             bot_message_id,
         )
 
     async def clear_dedupe(
-        self, guild_id: int, source_message_id: int | None = None
+        self,
+        guild_id: int,
+        source_message_id: int | None = None,
+        *,
+        workflow_id: int | None = None,
     ) -> None:
         if self.pool is None:
             return
-        if source_message_id is None:
+        if source_message_id is None and workflow_id is None:
             await self.pool.execute(
                 "DELETE FROM workflow_dedupe WHERE guild_id=$1", guild_id
             )
-        else:
+        elif source_message_id is None:
+            await self.pool.execute(
+                "DELETE FROM workflow_dedupe WHERE guild_id=$1 AND workflow_id=$2",
+                guild_id,
+                int(workflow_id or 0),
+            )
+        elif workflow_id is None:
             await self.pool.execute(
                 "DELETE FROM workflow_dedupe WHERE guild_id=$1 AND source_message_id=$2",
                 guild_id,
+                source_message_id,
+            )
+        else:
+            await self.pool.execute(
+                "DELETE FROM workflow_dedupe "
+                "WHERE guild_id=$1 AND workflow_id=$2 AND source_message_id=$3",
+                guild_id,
+                int(workflow_id),
                 source_message_id,
             )

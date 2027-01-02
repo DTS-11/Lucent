@@ -140,6 +140,7 @@ _TRIGGER_LABELS = {
     "member_join": "Member Join",
     "member_leave": "Member Leave",
     "message_create": "Message Created",
+    "message_edit": "Message Edited",
     "message_delete": "Message Deleted",
     "reaction_add": "Reaction Added",
     "role_update": "Role Updated",
@@ -180,22 +181,33 @@ class Workflows(Cog, emoji=1504381117174644867):
         if not self.repo.available or ctx.guild is None:
             return await self._no_db(ctx)
         tier = await self._tier(ctx.guild.id)
-        rows = await self.repo.list_all(ctx.guild.id)
+        rows, invalid_rows = await self.repo.list_all_with_errors(ctx.guild.id)
         active_cap = limit_for_tier(Limit.WORKFLOWS_ACTIVE, tier)
         active_cap_text = "unlimited" if active_cap is None else str(active_cap)
-        description = (
+        active_count = sum(1 for row in rows if row["enabled"])
+        header = (
             f"**Plan:** {plan(tier).name} — "
-            f"{sum(1 for row in rows if row['enabled'])}/{active_cap_text} active, "
-            f"up to {limit_for_tier(Limit.WORKFLOWS_ACTIONS, tier)} actions each\n\n"
+            f"{active_count}/{active_cap_text} active, "
+            f"up to {limit_for_tier(Limit.WORKFLOWS_ACTIONS, tier)} actions each\n"
         )
-        if not rows:
-            description += (
-                "No workflows yet. Use `@Lucent workflow templates` to add one."
+        if invalid_rows:
+            header += (
+                f"⚠️ **{len(invalid_rows)}** invalid workflow(s) skipped at runtime "
+                "(edit or delete them below).\n"
             )
-        fields: list[tuple[str, str]] = []
+        if not rows and not invalid_rows:
+            return await ctx.send(
+                view=normal_view(
+                    title="Workflows",
+                    description=header
+                    + "\nNo workflows yet. Use `@Lucent workflow templates` to add one.",
+                    timestamp=True,
+                )
+            )
+        entries: list[tuple[str, str]] = []
         for row in rows:
             status = "🟢" if row["enabled"] else "🔴"
-            fields.append(
+            entries.append(
                 (
                     f"{status} `#{row['id']}` {row['name']}",
                     (
@@ -204,14 +216,37 @@ class Workflows(Cog, emoji=1504381117174644867):
                     ),
                 )
             )
-        await ctx.send(
-            view=normal_view(
+        for bad in invalid_rows:
+            entries.append(
+                (
+                    f"⚠️ `#{bad['id']}` {bad['name']} (Invalid)",
+                    f"Trigger: `{bad['trigger_type']}` • Error: {bad['error'][:180]}",
+                )
+            )
+        page_size = 10
+        if len(entries) <= page_size:
+            await ctx.send(
+                view=normal_view(
+                    title="Workflows",
+                    description=header,
+                    fields=entries,
+                    timestamp=True,
+                )
+            )
+            return
+        from utils.container import make_container
+        from utils.ui import Paginator
+
+        containers = [
+            make_container(
                 title="Workflows",
-                description=description,
-                fields=fields or None,
+                description=header,
+                fields=entries[i : i + page_size],
                 timestamp=True,
             )
-        )
+            for i in range(0, len(entries), page_size)
+        ]
+        await ctx.send(view=Paginator(ctx, containers))
 
     @workflow.command(name="view")
     async def workflow_view(self, ctx: Context, workflow_id: int) -> None:
@@ -243,7 +278,7 @@ class Workflows(Cog, emoji=1504381117174644867):
         if ctx.guild is None:
             return
         tier = await self._tier(ctx.guild.id)
-        rows = await self.repo.list_all(ctx.guild.id)
+        rows, invalid_rows = await self.repo.list_all_with_errors(ctx.guild.id)
         active = sum(1 for row in rows if row["enabled"])
         active_cap = limit_for_tier(Limit.WORKFLOWS_ACTIVE, tier)
         action_cap = limit_for_tier(Limit.WORKFLOWS_ACTIONS, tier)
@@ -256,6 +291,13 @@ class Workflows(Cog, emoji=1504381117174644867):
             ("Actions per workflow", f"up to {action_cap}"),
             ("Message content", "supported"),
         ]
+        if invalid_rows:
+            fields.append(
+                (
+                    "Invalid definitions",
+                    f"⚠️ `{len(invalid_rows)}` stored workflow(s) are invalid and skipped at runtime. Use `@Lucent workflow list` to review.",
+                )
+            )
         if tier.next is not None:
             fields.append(
                 (
@@ -310,9 +352,10 @@ class Workflows(Cog, emoji=1504381117174644867):
         lines = []
         for row in rows:
             name = row["name"] or f"#{row['workflow_id']}"
+            err_suffix = f" — `{str(row['error'])[:120]}`" if row["error"] else ""
             lines.append(
                 f"`{row['status']}` **{name}** · `{row['trigger_type']}` · "
-                f"<t:{int(row['started_at'].timestamp())}:R>"
+                f"<t:{int(row['started_at'].timestamp())}:R>{err_suffix}"
             )
         await ctx.send(
             view=normal_view(
@@ -509,7 +552,7 @@ class Workflows(Cog, emoji=1504381117174644867):
             else:
                 try:
                     payload = json.loads(raw)
-                except (TypeError, ValueError) as exc:
+                except (TypeError, ValueError, RecursionError) as exc:
                     raise WorkflowValidationError(
                         f"Invalid JSON: {exc}", field="workflow"
                     ) from exc
@@ -524,6 +567,18 @@ class Workflows(Cog, emoji=1504381117174644867):
             )
         except WorkflowValidationError as exc:
             return await self._error(ctx, exc)
+        except Exception as exc:
+            if (
+                type(exc).__name__ == "UniqueViolationError"
+                or getattr(exc, "sqlstate", None) == "23505"
+            ):
+                return await self._error(
+                    ctx,
+                    WorkflowValidationError(
+                        "A workflow with that name already exists in this server."
+                    ),
+                )
+            raise
         if created is None:
             return await self._error(
                 ctx,

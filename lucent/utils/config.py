@@ -43,10 +43,10 @@ CONTRIBUTOR_ROLE = 950785470286163988
 
 # LINKS
 SUPPORT_SERVER = "https://discord.gg/WhNVDTF"
-ADMIN_INVITE = "https://discord.com/oauth2/authorize?client_id=860889936914677770&permissions=8&scope=bot"
-REG_INVITE = "https://discord.com/oauth2/authorize?client_id=860889936914677770&permissions=10432416312438&scope=bot"
+ADMIN_INVITE = "https://discord.com/oauth2/authorize?client_id=860889936914677770&permissions=8&scope=bot%20applications.commands"
+REG_INVITE = "https://discord.com/oauth2/authorize?client_id=860889936914677770&permissions=10432416312438&scope=bot%20applications.commands"
 REPO_LINK = "https://github.com/DTS-11/Lucent"
-UPGRADE_URL = "https://lucentbot.app/premium"
+UPGRADE_URL = os.getenv("UPGRADE_URL", "https://trylucentbot.vercel.app/pricing")
 TOPGG_VOTE = "https://top.gg/bot/860889936914677770/vote"
 DLISTGG_VOTE = "https://discordlist.gg/bot/860889936914677770/vote"
 WUMPUS_VOTE = "https://wumpus.store/bot/860889936914677770/vote"

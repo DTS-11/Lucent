@@ -21,6 +21,8 @@ from dataclasses import dataclass
 from typing import Any, cast
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
+import re2
+
 from core.entitlements import (
     EntitlementService,
     Limit,
@@ -121,8 +123,6 @@ MODERATION_ACTIONS = (
     "antialt",
 )
 SCHEDULED_TASK_KINDS = (
-    "unban",
-    "restore_verification",
     "workflow_schedule",
     "workflow_cooldown",
 )
@@ -179,16 +179,20 @@ def unregister_custom_trigger(name: str) -> None:
 
 
 def parse_jsonb(value: Any) -> Any:
-    """Decode a JSONB value returned by asyncpg (which emits raw text by default)."""
+    """Decode a JSONB value returned by asyncpg (unwrapping double-encoded JSON if needed)."""
 
-    if isinstance(value, (str, bytes, bytearray)):
-        try:
-            return json.loads(value)
-        except (TypeError, ValueError) as exc:
-            raise WorkflowValidationError(
-                "Stored workflow JSON is malformed.", field="jsonb"
-            ) from exc
-    return value
+    current = value
+    for _ in range(2):
+        if isinstance(current, (str, bytes, bytearray)):
+            try:
+                current = json.loads(current)
+            except (TypeError, ValueError) as exc:
+                raise WorkflowValidationError(
+                    "Stored workflow JSON is malformed.", field="jsonb"
+                ) from exc
+        else:
+            break
+    return current
 
 
 def _object(value: Any, field: str) -> dict[str, Any]:
@@ -305,13 +309,44 @@ def _timezone(value: Any, field: str) -> str:
     return name
 
 
+_RE2_MAX_MEM_BYTES = 8 * 1024 * 1024
+
+
+def compile_regex(pattern: str, *, ignore_case: bool = False) -> Any | None:
+    """Compile a user-supplied workflow regex using linear-time RE2."""
+    if not isinstance(pattern, str) or not pattern or len(pattern) > _MAX_PATTERN:
+        return None
+    options = re2.Options()
+    options.case_sensitive = not ignore_case
+    options.log_errors = False
+    options.max_mem = _RE2_MAX_MEM_BYTES
+    try:
+        return re2.compile(pattern, options=options)
+    except re2.error:
+        return None
+
+
+def is_safe_regex(pattern: str) -> bool:
+    """Return whether ``pattern`` is bounded and valid in linear-time RE2."""
+    return compile_regex(pattern) is not None
+
+
 def _pattern(value: Any, field: str, *, maximum: int = _MAX_PATTERN) -> str:
     text = _string(value, field, maximum=maximum)
-    try:
-        re.compile(text)
-    except re.error as exc:
+    if len(text) > _MAX_PATTERN:
         raise WorkflowValidationError(
-            f"`{field}` is not a valid regular expression: {exc}", field=field
+            f"`{field}` must be at most {_MAX_PATTERN} characters long.",
+            field=field,
+        )
+    options = re2.Options()
+    options.log_errors = False
+    options.max_mem = _RE2_MAX_MEM_BYTES
+    try:
+        re2.compile(text, options=options)
+    except re2.error as exc:
+        raise WorkflowValidationError(
+            f"`{field}` is not a supported linear-time (RE2) regular expression: {exc}",
+            field=field,
         ) from exc
     return text
 
@@ -1345,6 +1380,7 @@ async def enforce_tier_limits(
     *,
     actions: list[dict[str, Any]],
     conditions: list[dict[str, Any]] | None = None,
+    trigger_config: dict[str, Any] | None = None,
     enabled: bool = True,
     workflow_id: int | None = None,
     tier: Tier | None = None,
@@ -1355,7 +1391,12 @@ async def enforce_tier_limits(
     limits = limits_for_tier(resolved)
 
     validate_tier_workflow(
-        {"actions": actions, "conditions": conditions or []}, resolved
+        {
+            "trigger_config": trigger_config or {},
+            "actions": actions,
+            "conditions": conditions or [],
+        },
+        resolved,
     )
 
     if enabled and limits.max_active is not None:

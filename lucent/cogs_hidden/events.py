@@ -50,17 +50,20 @@ class Events(Cog):
         if msg.content not in {f"<@{bot_id}>", f"<@!{bot_id}>"}:
             return
 
-        await msg.channel.send(
-            view=normal_view(
-                title="Hello! <a:wave_animated:783393435242463324>",
-                description=(
-                    f"I'm {self.bot.user.name} — your server, on autopilot. "
-                    "Automate the boring parts of Discord with custom rules, welcome "
-                    "flows, and built-in anti-alt & automod protection. Fast, reliable, "
-                    "and zero bloat. Use `/help` to get started, or mention me for text commands."
-                ),
+        try:
+            await msg.channel.send(
+                view=normal_view(
+                    title="Hello! <a:wave_animated:783393435242463324>",
+                    description=(
+                        f"I'm {self.bot.user.name} — your server, on autopilot. "
+                        "Automate the boring parts of Discord with custom rules, welcome "
+                        "flows, and built-in anti-alt & automod protection. Fast, reliable, "
+                        "and zero bloat. Use `/help` to get started, or mention me for text commands."
+                    ),
+                )
             )
-        )
+        except discord.HTTPException:
+            pass
 
     @Cog.listener()
     async def on_guild_join(self, guild: discord.Guild) -> None:
@@ -87,6 +90,10 @@ class Events(Cog):
             entitlements.invalidate(guild.id)
         get_protection(self.bot).invalidate(guild.id)
         get_logs(self.bot).invalidate(guild.id)
+        webhooks = getattr(self.bot, "logging_webhooks", None)
+        if isinstance(webhooks, dict):
+            for ch in getattr(guild, "channels", ()):
+                webhooks.pop(ch.id, None)
 
         for cog_name in (
             "AntiAlts",

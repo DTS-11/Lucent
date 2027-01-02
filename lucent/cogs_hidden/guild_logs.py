@@ -167,14 +167,22 @@ class GuildLogs(Cog):
                 if not isinstance(channel, discord.TextChannel):
                     channel = None
                 modules = frozenset(
-                    str(name).lower() for name in (row["log_modules"] or ("all",))
+                    str(name).lower()
+                    for name in (
+                        row["log_modules"]
+                        if row["log_modules"] is not None
+                        else ("all",)
+                    )
                 )
                 result = (channel, modules)
 
         self._config_cache[guild_id] = result
-        self._config_cache_expires[guild_id] = (
-            time.monotonic() + _CONFIG_CACHE_TTL_SECONDS
+        ttl = (
+            _CONFIG_ERROR_CACHE_TTL_SECONDS
+            if self.bot.db is None
+            else _CONFIG_CACHE_TTL_SECONDS
         )
+        self._config_cache_expires[guild_id] = time.monotonic() + ttl
         return result
 
     async def get_logs_channel(self, guild_id: int) -> Union[discord.TextChannel, None]:
@@ -339,7 +347,11 @@ class GuildLogs(Cog):
             async for entry in guild.audit_logs(
                 limit=5, action=discord.AuditLogAction.ban
             ):
-                if entry.target and entry.target.id == user.id:
+                if (
+                    entry.target
+                    and entry.target.id == user.id
+                    and (discord.utils.utcnow() - entry.created_at).total_seconds() < 15
+                ):
                     reason = entry.reason
                     moderator = entry.user
                     break
@@ -373,7 +385,11 @@ class GuildLogs(Cog):
             async for entry in guild.audit_logs(
                 limit=5, action=discord.AuditLogAction.unban
             ):
-                if entry.target and entry.target.id == user.id:
+                if (
+                    entry.target
+                    and entry.target.id == user.id
+                    and (discord.utils.utcnow() - entry.created_at).total_seconds() < 15
+                ):
                     reason = entry.reason
                     moderator = entry.user
                     break
@@ -421,28 +437,34 @@ class GuildLogs(Cog):
 
     @Cog.listener()
     async def on_member_remove(self, member: discord.Member):
-        async with self.lock:
-            if member.id in self.recent_kicks[member.guild.id]:
-                self.recent_kicks[member.guild.id].remove(member.id)
-                return
-
-        is_kick = await self.check_if_kick(member)
-        if is_kick:
-            await self.handle_kick(member, is_kick)
+        kick_info = await self.check_if_kick(member)
+        if kick_info:
+            if isinstance(kick_info, tuple) and len(kick_info) == 2:
+                kicker, entry_id = kick_info
+                async with self.lock:
+                    if entry_id in self.recent_kicks[member.guild.id]:
+                        return
+                    self.recent_kicks[member.guild.id].add(entry_id)
+                    self.bot.loop.create_task(
+                        self.remove_from_recent_kicks(member.guild.id, entry_id)
+                    )
+            else:
+                kicker = kick_info
+            await self.handle_kick(member, kicker)
         else:
             await self.handle_leave(member)
 
     async def check_if_kick(self, member: discord.Member):
         try:
             async for entry in member.guild.audit_logs(
-                limit=1, action=discord.AuditLogAction.kick
+                limit=5, action=discord.AuditLogAction.kick
             ):
                 if (
                     entry.target
                     and entry.target.id == member.id
-                    and (discord.utils.utcnow() - entry.created_at).total_seconds() < 5
+                    and (discord.utils.utcnow() - entry.created_at).total_seconds() < 15
                 ):
-                    return entry.user
+                    return (entry.user, entry.id)
         except discord.errors.Forbidden:
             pass
         return None
@@ -468,16 +490,10 @@ class GuildLogs(Cog):
 
             await self.bot.send_log(channel, container=c)
 
+    async def remove_from_recent_kicks(self, guild_id: int, entry_id: int):
+        await asyncio.sleep(30)
         async with self.lock:
-            self.recent_kicks[member.guild.id].add(member.id)
-            self.bot.loop.create_task(
-                self.remove_from_recent_kicks(member.guild.id, member.id)
-            )
-
-    async def remove_from_recent_kicks(self, guild_id: int, member_id: int):
-        await asyncio.sleep(10)
-        async with self.lock:
-            self.recent_kicks[guild_id].discard(member_id)
+            self.recent_kicks[guild_id].discard(entry_id)
 
     async def handle_leave(self, member: discord.Member):
         channel = await self._is_enabled(member.guild.id, "joins")
@@ -770,7 +786,7 @@ class GuildLogs(Cog):
             fields.append(
                 (
                     "2FA Requirement",
-                    f"`{before.mfa_level == 1}` ➜ `{after.mfa_level == 1}`",
+                    f"`{before.mfa_level == discord.MFALevel.require_2fa}` ➜ `{after.mfa_level == discord.MFALevel.require_2fa}`",
                 )
             )
 

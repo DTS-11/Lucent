@@ -12,5 +12,9 @@ from workflows.runner import WorkflowRunner
 __all__ = ["WorkflowRunner", "setup"]
 
 
+class _WorkflowRunnerExtension(WorkflowRunner, name="WorkflowRunner"):
+    """Extension-owned subclass so discord.py unloads and reloads cleanly."""
+
+
 async def setup(bot: Lucent) -> None:
-    await bot.add_cog(WorkflowRunner(bot))
+    await bot.add_cog(_WorkflowRunnerExtension(bot))

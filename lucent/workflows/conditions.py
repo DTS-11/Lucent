@@ -60,13 +60,8 @@ class Evaluation:
 
 
 @functools.lru_cache(maxsize=256)
-def _compiled(pattern: str) -> re.Pattern[str] | None:
-    if len(pattern) > schema._MAX_PATTERN:  # noqa: SLF001 - schema owns the cap
-        return None
-    try:
-        return re.compile(pattern, re.IGNORECASE)
-    except re.error:
-        return None
+def _compiled(pattern: str) -> Any | None:
+    return schema.compile_regex(pattern, ignore_case=True)
 
 
 class ConditionEvaluator:
@@ -103,6 +98,7 @@ class ConditionEvaluator:
         guild_id: int | None = None,
         cooldown_checker: Any = None,
         previous_result_checker: Any = None,
+        consume_cooldowns: bool = True,
     ) -> Evaluation:
         """Return structured results; evaluation stops at the first failure."""
 
@@ -120,12 +116,43 @@ class ConditionEvaluator:
                 cooldown_checker,
                 previous_result_checker,
                 negate,
+                consume_cooldowns=consume_cooldowns,
             )
             passed = base != negate
             evaluation.results.append(ConditionResult(kind, passed, negate, detail))
             if not passed:
                 break
         return evaluation
+
+    async def consume_cooldowns(
+        self,
+        conditions: list[dict[str, Any]],
+        ctx: WorkflowContext,
+        *,
+        workflow_id: int | None = None,
+        guild_id: int | None = None,
+        cooldown_checker: Any = None,
+    ) -> bool:
+        """Atomically consume non-negated cooldown conditions after a run is accepted."""
+
+        guild_id = guild_id if guild_id is not None else ctx.guild.id
+        for condition in conditions:
+            if condition.get("type") != "cooldown_sec" or bool(
+                condition.get("negate", False)
+            ):
+                continue
+            ready, _ = await self._cooldown(
+                condition,
+                ctx,
+                workflow_id,
+                guild_id,
+                cooldown_checker,
+                False,
+                consume=True,
+            )
+            if not ready:
+                return False
+        return True
 
     async def _base(
         self,
@@ -137,6 +164,8 @@ class ConditionEvaluator:
         cooldown_checker: Any,
         previous_result_checker: Any,
         negate: bool,
+        *,
+        consume_cooldowns: bool = True,
     ) -> tuple[bool, str]:
         if kind == "account_age_lt":
             created = getattr(ctx.member, "created_at", None)
@@ -214,7 +243,13 @@ class ConditionEvaluator:
 
         if kind == "cooldown_sec":
             return await self._cooldown(
-                condition, ctx, workflow_id, guild_id, cooldown_checker, negate
+                condition,
+                ctx,
+                workflow_id,
+                guild_id,
+                cooldown_checker,
+                negate,
+                consume=consume_cooldowns and not negate,
             )
 
         if kind == "is_bot":
@@ -262,6 +297,8 @@ class ConditionEvaluator:
         guild_id: int,
         checker: Any,
         negate: bool,
+        *,
+        consume: bool = True,
     ) -> tuple[bool, str]:
         scope = str(condition.get("scope", "user"))
         if scope == "user":
@@ -274,9 +311,11 @@ class ConditionEvaluator:
         seconds = int(condition["seconds"])
 
         if checker is not None:
-            consume = not negate  # a negated cooldown is a pure observation
+            should_consume = consume and not negate
             try:
-                ready = checker(workflow_id, guild_id, key, seconds, consume=consume)
+                ready = checker(
+                    workflow_id, guild_id, key, seconds, consume=should_consume
+                )
             except TypeError:
                 ready = checker(workflow_id, guild_id, key, seconds)
             if hasattr(ready, "__await__"):
@@ -286,9 +325,9 @@ class ConditionEvaluator:
         # Offline fallback for pools that are not available (tests/startup).
         now = time.monotonic()
         memory_key = (guild_id, workflow_id or 0, key)
-        last = self._memory_cooldowns.get(memory_key, 0.0)
-        if now - last >= seconds:
-            if not negate:
+        last = self._memory_cooldowns.get(memory_key)
+        if last is None or now - last >= seconds:
+            if consume and not negate:
                 self._memory_cooldowns[memory_key] = now
                 if len(self._memory_cooldowns) > 10000:
                     cutoff = now - _COOLDOWN_TTL

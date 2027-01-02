@@ -94,6 +94,7 @@ class Limit(str, Enum):
     WORKFLOWS_ACTIVE = "workflows.active"
     WORKFLOWS_ACTIONS = "workflows.actions"
     TAGS_MAX = "tags.max"
+    TEMPLATES_MAX = "templates.max"
     ROLEMENUS_MAX = "rolemenus.max"
     AUTOMOD_MODULES = "automod.modules"
     AUTOMOD_THRESHOLDS = "automod.thresholds"
@@ -166,6 +167,11 @@ _LIMIT_VALUES: dict[Limit, dict[Tier, int | None]] = {
         Tier.PLUS: 50,
         Tier.PRO: 250,
     },
+    Limit.TEMPLATES_MAX: {
+        Tier.FREE: 3,
+        Tier.PLUS: 15,
+        Tier.PRO: 100,
+    },
     Limit.ROLEMENUS_MAX: {
         Tier.FREE: 3,
         Tier.PLUS: 15,
@@ -226,6 +232,7 @@ _LIMIT_LABELS: dict[Limit, str] = {
     Limit.WORKFLOWS_ACTIVE: "active workflows",
     Limit.WORKFLOWS_ACTIONS: "actions per workflow",
     Limit.TAGS_MAX: "tags",
+    Limit.TEMPLATES_MAX: "embed templates",
     Limit.ROLEMENUS_MAX: "role menus",
     Limit.AUTOMOD_MODULES: "automod modules",
     Limit.AUTOMOD_THRESHOLDS: "warn thresholds",
@@ -345,6 +352,17 @@ def tier_from_row(row: Any) -> Tier:
         return Tier.FREE
 
     period_end = _row_value(row, "current_period_end")
+    if isinstance(period_end, str):
+        try:
+            period_end = datetime.datetime.fromisoformat(
+                period_end.replace("Z", "+00:00")
+            )
+        except ValueError:
+            period_end = None
+    if isinstance(period_end, datetime.datetime) and period_end.tzinfo is None:
+        period_end = period_end.replace(tzinfo=datetime.timezone.utc)
+    elif period_end is not None and not isinstance(period_end, datetime.datetime):
+        return Tier.FREE
     if status in ("cancelled", "canceled"):
         # A cancellation only ends entitlement when the paid period ends.
         if period_end is None:

@@ -8,7 +8,9 @@ template rendering.
 from __future__ import annotations
 
 import datetime
+import json
 from typing import Any, Iterable, Optional, Sequence
+from urllib.parse import urlparse
 
 import discord
 from discord import ui
@@ -279,6 +281,18 @@ def normal_view(
     )
 
 
+def _safe_http_url(value: Any) -> Optional[str]:
+    if not isinstance(value, str):
+        return None
+    raw = value.strip()
+    if not raw or len(raw) > 2048:
+        return None
+    parsed = urlparse(raw)
+    if parsed.scheme not in {"http", "https"} or not parsed.netloc:
+        return None
+    return raw
+
+
 def container_from_data(
     data: dict[str, Any],
     *,
@@ -287,15 +301,21 @@ def container_from_data(
     """Build a ``discord.ui.Container`` from stored template JSONB data."""
     rv = render_vars or {}
     raw_color = data.get("color")
+    color = BRAND_COLOR
     if isinstance(raw_color, str) and raw_color.startswith("#"):
-        color = int(raw_color.lstrip("#"), 16)
-    elif isinstance(raw_color, (int, float)):
-        color = int(raw_color)
-    else:
-        color = BRAND_COLOR
+        try:
+            parsed_color = int(raw_color.lstrip("#"), 16)
+            if 0 <= parsed_color <= 0xFFFFFF:
+                color = parsed_color
+        except ValueError:
+            color = BRAND_COLOR
+    elif isinstance(raw_color, (int, float)) and not isinstance(raw_color, bool):
+        parsed_color = int(raw_color)
+        if 0 <= parsed_color <= 0xFFFFFF:
+            color = parsed_color
 
     title = _sub_vars(data.get("title"), rv)
-    url = data.get("url")
+    url = _safe_http_url(data.get("url"))
     if title and url:
         title = f"[{title}]({url})"
     description = _sub_vars(data.get("description"), rv)
@@ -306,7 +326,9 @@ def container_from_data(
             author.get("name", "") if isinstance(author, dict) else str(author)
         )
         author_name = _sub_vars(author_name, rv) or ""
-        author_url = author.get("url") if isinstance(author, dict) else None
+        author_url = (
+            _safe_http_url(author.get("url")) if isinstance(author, dict) else None
+        )
         if author_name:
             header = (
                 f"-# [{author_name}]({author_url})"
@@ -321,16 +343,18 @@ def container_from_data(
 
     image_url: Optional[str] = None
     if image := data.get("image"):
-        image_url = image.get("url") if isinstance(image, dict) else image
+        image_url = _safe_http_url(image.get("url") if isinstance(image, dict) else image)
 
     thumbnail_url: Optional[str] = None
     if thumbnail := data.get("thumbnail"):
-        thumbnail_url = (
+        thumbnail_url = _safe_http_url(
             thumbnail.get("url") if isinstance(thumbnail, dict) else thumbnail
         )
 
     fields: list[tuple[str, str]] = []
     for field in data.get("fields", []):
+        if not isinstance(field, dict):
+            continue
         name = _sub_vars(field.get("name", ""), rv) or ""
         value = _sub_vars(field.get("value", ""), rv) or ""
         fields.append((name, value))
@@ -347,34 +371,69 @@ def container_from_data(
     )
 
 
+def _decode_template_data(raw: Any) -> Optional[dict[str, Any]]:
+    current = raw
+    for _ in range(2):
+        if isinstance(current, (str, bytes, bytearray)):
+            try:
+                current = json.loads(current)
+            except (TypeError, ValueError):
+                return None
+    return dict(current) if isinstance(current, dict) else None
+
+
 async def resolve_template_container(
     pool: Any,
     template_id: Optional[int],
     fallback: ui.Container,
+    *,
+    guild_id: Optional[int] = None,
     **render_vars: str,
 ) -> ui.Container:
     """Return a built Container from an embed_templates row, or *fallback* if unavailable."""
     if not pool or not template_id:
         return fallback
-    row = await pool.fetchrow(
-        "SELECT data FROM embed_templates WHERE id=$1", template_id
-    )
+    if guild_id is not None:
+        row = await pool.fetchrow(
+            "SELECT data FROM embed_templates WHERE id=$1 AND guild_id=$2",
+            template_id,
+            guild_id,
+        )
+    else:
+        row = await pool.fetchrow(
+            "SELECT data FROM embed_templates WHERE id=$1", template_id
+        )
     if not row or not row["data"]:
         return fallback
-    return container_from_data(dict(row["data"]), render_vars=render_vars or None)
+    data = _decode_template_data(row["data"])
+    if data is None:
+        return fallback
+    return container_from_data(data, render_vars=render_vars or None)
 
 
 async def resolve_template_container_or_none(
     pool: Any,
     template_id: Optional[int],
+    *,
+    guild_id: Optional[int] = None,
     **render_vars: str,
 ) -> Optional[ui.Container]:
     """Return a built Container from an embed_templates row, or None if unavailable."""
     if not pool or not template_id:
         return None
-    row = await pool.fetchrow(
-        "SELECT data FROM embed_templates WHERE id=$1", template_id
-    )
+    if guild_id is not None:
+        row = await pool.fetchrow(
+            "SELECT data FROM embed_templates WHERE id=$1 AND guild_id=$2",
+            template_id,
+            guild_id,
+        )
+    else:
+        row = await pool.fetchrow(
+            "SELECT data FROM embed_templates WHERE id=$1", template_id
+        )
     if not row or not row["data"]:
         return None
-    return container_from_data(dict(row["data"]), render_vars=render_vars or None)
+    data = _decode_template_data(row["data"])
+    if data is None:
+        return None
+    return container_from_data(data, render_vars=render_vars or None)

@@ -89,6 +89,10 @@ class Tickets(Cog, emoji=1268867314292625469):
             support_role_id=support_role.id if support_role else None,
         )
         if panel is None:
+            try:
+                await msg.delete()
+            except discord.HTTPException:
+                pass
             return await self._fail(ctx, "Database unavailable.")
         self.bot.add_view(view, message_id=msg.id)
 
@@ -167,7 +171,7 @@ class Tickets(Cog, emoji=1268867314292625469):
             try:
                 msg = await channel.fetch_message(panel["message_id"])
                 await msg.delete()
-            except discord.NotFound:
+            except (discord.NotFound, discord.Forbidden, discord.HTTPException):
                 pass
 
         await self.tickets.delete_panel(ctx.guild.id, panel_id)
@@ -224,11 +228,14 @@ class Tickets(Cog, emoji=1268867314292625469):
         thread = await self._managed_thread(ctx)
         if thread is None or ctx.guild is None:
             return
-        await thread.edit(archived=True, locked=True)
         await self.tickets.close_ticket(ctx.guild.id, thread.id, ctx.author.id)
         await ctx.send(
             view=green_view(description=f"{self.bot.yes} Closed the ticket.")
         )
+        try:
+            await thread.edit(archived=True, locked=True)
+        except discord.HTTPException:
+            pass
 
     @commands.command()
     @commands.guild_only()
@@ -241,11 +248,16 @@ class Tickets(Cog, emoji=1268867314292625469):
         thread = await self._managed_thread(ctx)
         if thread is None or ctx.guild is None:
             return
-        await thread.edit(name=name)
-        await self.tickets.set_subject(ctx.guild.id, thread.id, name)
+        clean_name = name.strip()
+        if not 1 <= len(clean_name) <= 100:
+            return await self._fail(
+                ctx, "Ticket name must be between 1 and 100 characters."
+            )
+        await thread.edit(name=clean_name)
+        await self.tickets.set_subject(ctx.guild.id, thread.id, clean_name)
         await ctx.send(
             view=green_view(
-                description=f"{self.bot.yes} Renamed the ticket thread to `{name}`"
+                description=f"{self.bot.yes} Renamed the ticket thread to `{clean_name}`"
             )
         )
 

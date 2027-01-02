@@ -98,10 +98,12 @@ class ModerationService:
         if row is not None:
             return _row(row)
 
-        # The key was already used: return that case rather than raising.
+        # The key was already used: return that case only within the same guild.
         return _row(
             await self.db.fetchrow(
-                "SELECT * FROM moderation_cases WHERE idempotency_key=$1", key
+                "SELECT * FROM moderation_cases WHERE guild_id=$1 AND idempotency_key=$2",
+                guild_id,
+                key,
             )
         )
 
@@ -218,7 +220,14 @@ class ModerationService:
             )
             return _row(rows[0]) if len(rows) == 1 else None
         else:
-            return await self.get_case(guild_id, parsed)
+            case = await self.get_case(guild_id, parsed)
+            if (
+                case is not None
+                and subject_user_id is not None
+                and int(case["subject_user_id"]) != int(subject_user_id)
+            ):
+                return None
+            return case
 
     async def list_cases(
         self,
@@ -289,13 +298,24 @@ class ModerationService:
             or 0
         )
 
-    async def case_edits(self, case_id: Any) -> list[dict[str, Any]]:
+    async def case_edits(
+        self, case_id: Any, *, guild_id: int | None = None
+    ) -> list[dict[str, Any]]:
         if self.db is None:
             return []
-        rows = await self.db.fetch(
-            "SELECT * FROM moderation_case_edits WHERE case_id=$1 ORDER BY created_at",
-            case_id,
-        )
+        if guild_id is not None:
+            rows = await self.db.fetch(
+                "SELECT e.* FROM moderation_case_edits e "
+                "JOIN moderation_cases c ON c.case_id=e.case_id "
+                "WHERE e.case_id=$1 AND c.guild_id=$2 ORDER BY e.created_at",
+                case_id,
+                guild_id,
+            )
+        else:
+            rows = await self.db.fetch(
+                "SELECT * FROM moderation_case_edits WHERE case_id=$1 ORDER BY created_at",
+                case_id,
+            )
         return [dict(row) for row in rows]
 
     async def insights(self, guild_id: int) -> dict[str, Any]:
@@ -402,22 +422,14 @@ class ModerationService:
         resolved_by: int,
         action_types: Iterable[str] = WARN_ACTIONS,
     ) -> int:
-        """Resolve every active warning-like case for a member."""
+        """Resolve every active warning-like case for a member atomically."""
 
-        cases = await self.list_cases(
+        return await self.resolve_active(
             guild_id,
-            subject_user_id=subject_user_id,
+            subject_user_id,
+            resolved_by=resolved_by,
             action_types=action_types,
-            status="active",
-            limit=500,
         )
-        resolved = 0
-        for case in cases:
-            if await self.resolve_case(
-                guild_id, case["case_id"], resolved_by=resolved_by
-            ):
-                resolved += 1
-        return resolved
 
     async def resolve_active(
         self,
@@ -427,19 +439,34 @@ class ModerationService:
         resolved_by: int,
         action_types: Iterable[str],
     ) -> int:
-        """Resolve active cases of the given action types for a member."""
+        """Resolve all active cases of the given action types in one transaction."""
 
-        cases = await self.list_cases(
-            guild_id,
-            subject_user_id=subject_user_id,
-            action_types=action_types,
-            status="active",
-            limit=500,
-        )
-        resolved = 0
-        for case in cases:
-            if await self.resolve_case(
-                guild_id, case["case_id"], resolved_by=resolved_by
-            ):
-                resolved += 1
-        return resolved
+        if self.db is None:
+            return 0
+        types = list(action_types)
+        if not types:
+            return 0
+        async with self.db.acquire() as connection:
+            async with connection.transaction():
+                rows = await connection.fetch(
+                    """WITH updated AS (
+                           UPDATE moderation_cases
+                           SET status='resolved', resolved_at=NOW()
+                           WHERE guild_id=$1
+                             AND subject_user_id=$2
+                             AND status='active'
+                             AND action_type = ANY($3::text[])
+                           RETURNING case_id
+                       )
+                       INSERT INTO moderation_case_edits (
+                           case_id, edited_by, field, old_value, new_value
+                       )
+                       SELECT case_id, $4, 'status', 'active', 'resolved'
+                       FROM updated
+                       RETURNING case_id""",
+                    guild_id,
+                    subject_user_id,
+                    types,
+                    resolved_by,
+                )
+                return len(rows)
